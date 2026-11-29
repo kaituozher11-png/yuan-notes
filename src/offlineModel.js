@@ -4,6 +4,7 @@ import { pdfDocumentOptions } from './pdfAssets';
 import { generateOrganizedNote, validateGenerationMode, validateAiGuidance, validateAiOutline } from './aiNoteOutline';
 import { requestAssistantTurn } from './assistantProtocol';
 import { requestNoteJson } from './aiNoteRequest';
+import { modelServiceError, withModelRetry } from './modelRetry';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -35,7 +36,7 @@ function nativeRequest(url, payload, key, signal) {
   if (!window.YuanModelBridge) return fetch(url, {
     method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
     body: encodeRequest(payload), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000),
-  }).then(async (response) => ({ status: response.status, body: await response.text() }));
+  }).then(async (response) => ({ status: response.status, body: await response.text(), retryAfter: response.headers.get('retry-after') }));
   return new Promise((resolve, reject) => {
     const id = String(++nextRequest);
     const cleanup = () => { clearTimeout(timer); requests.delete(id); signal?.removeEventListener('abort', abort); };
@@ -52,16 +53,10 @@ export async function callOfflineAssistant(input) {
   if (!modelOnline()) throw new Error('智能助手需要联网，请联网后重试');
   if (!input.key || !input.model) throw new Error('请先选择并解锁模型连接');
   return requestAssistantTurn(input, async ({ messages, jsonMode, tools, toolChoice }) => {
-    const response = await nativeRequest(normalizeModelEndpoint(input.endpoint), {
+    return offlineChat(normalizeModelEndpoint(input.endpoint), {
       model: input.model, messages, temperature: 0.2, max_tokens: 6000,
       ...(tools ? { tools, tool_choice: toolChoice } : jsonMode ? { response_format: { type: 'json_object' } } : {}),
     }, input.key, input.signal);
-    input.signal?.throwIfAborted();
-    if (response.status !== 200) throw serviceError(response.status, response.body.slice(0, maxResponse), input.key);
-    let data;
-    try { data = JSON.parse(response.body); }
-    catch { throw new Error('助手返回内容不是有效 JSON'); }
-    return data.choices?.[0];
   });
 }
 
@@ -75,30 +70,38 @@ export async function readOfflineText(docId, page, loadPdf) {
 }
 
 if (typeof window !== 'undefined') {
-  window.__yuanModelResponse = (id, status, base64) => {
+  window.__yuanModelResponse = (id, status, base64, retryAfter) => {
     const finish = requests.get(String(id));
     if (!finish) return;
     requests.delete(String(id));
     try {
       const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
-      finish({ status, body: new TextDecoder().decode(bytes) });
+      finish({ status, body: new TextDecoder().decode(bytes), retryAfter });
     } catch { finish({ status: 0, body: '' }); }
   };
 }
 
-function serviceError(status, body, key) {
-  const fallback = status === 401 || status === 403 ? '密钥无效或无权使用此模型'
-    : status === 402 ? '模型账户余额不足'
-    : status === 429 ? '请求过于频繁或额度已用完'
-    : status ? `模型服务返回错误 ${status}` : '无法连接模型服务商，请检查网络和接口地址';
-  let detail = '';
-  try {
-    const data = JSON.parse(body);
-    detail = typeof data.error === 'string' ? data.error : data.error?.message || data.message || '';
-  } catch { /* Use the status message. */ }
-  detail = String(detail).replaceAll(key, '[已隐藏]').replace(/Bearer\s+[^\s,;]+/gi, 'Bearer [已隐藏]')
-    .replace(/sk-[\w-]+/gi, '[已隐藏]').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 300);
-  return new Error(detail ? `${fallback}：${detail}` : fallback);
+async function offlineChat(url, payload, key, signal) {
+  return withModelRetry(async () => {
+    signal?.throwIfAborted();
+    if (!modelOnline()) throw new Error('无法生成智能笔记，请联网');
+    let response;
+    try { response = await nativeRequest(url, payload, key, signal); }
+    catch (error) {
+      signal?.throwIfAborted();
+      if (!modelOnline()) throw new Error('无法生成智能笔记，请联网');
+      throw Object.assign(new Error('连接模型服务商失败或超时，请检查网络和接口地址'), { retryable: true });
+    }
+    signal?.throwIfAborted();
+    if (response.status !== 200) {
+      if (!modelOnline()) throw new Error('无法生成智能笔记，请联网');
+      throw modelServiceError(response.status, response.body.slice(0, maxResponse), key, response.retryAfter);
+    }
+    let data;
+    try { data = JSON.parse(response.body); }
+    catch { throw new Error('模型返回内容不是有效 JSON'); }
+    return data.choices?.[0];
+  }, { signal });
 }
 
 export async function callOfflineModel({ endpoint, key, model, page, text, image, outline, mode = 'template', guidance = '', test = false, signal }) {
@@ -108,28 +111,7 @@ export async function callOfflineModel({ endpoint, key, model, page, text, image
   const content = test ? '请返回最小笔记 JSON。' : [{ type: 'text', text: `第 ${page} 页提取文字：\n${text || '无可提取文字，请依据页面图片，并标注需核对。'}` }, ...(image ? [{ type: 'image_url', image_url: { url: image } }] : [])];
   const request = instruction => requestNoteJson({
     messages: [{ role: 'system', content: instruction }, { role: 'user', content }], signal, test,
-    send: async messages => {
-      signal?.throwIfAborted();
-      let response;
-      try {
-        response = await nativeRequest(url, {
-          model, messages, temperature: test ? 0 : 0.2,
-        }, key, signal);
-        signal?.throwIfAborted();
-      } catch (error) {
-        if (signal?.aborted) throw error;
-        throw new Error(modelOnline() ? '无法连接模型服务商，请检查网络和接口地址' : '无法生成智能笔记，请联网');
-      }
-      if (response.status !== 200) {
-        if (!modelOnline()) throw new Error('无法生成智能笔记，请联网');
-        throw serviceError(response.status, response.body.slice(0, maxResponse), key);
-      }
-      let data;
-      try { data = JSON.parse(response.body); }
-      catch { throw new Error('模型返回内容不是有效 JSON'); }
-      const choice = data.choices?.[0];
-      return choice;
-    },
+    send: messages => offlineChat(url, { model, messages, temperature: test ? 0 : 0.2 }, key, signal),
   });
 
   if (test) {

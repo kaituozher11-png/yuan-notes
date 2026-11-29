@@ -4,6 +4,7 @@ import { modelDispatcher, publicModelDispatcher } from './model-network.js';
 import { generateOrganizedNote, validateGenerationMode, validateAiGuidance, validateAiOutline } from '../src/aiNoteOutline.js';
 import { requestAssistantTurn } from '../src/assistantProtocol.js';
 import { requestNoteJson } from '../src/aiNoteRequest.js';
+import { modelServiceError, withModelRetry } from '../src/modelRetry.js';
 
 export function normalizeEndpoint(value) {
   const url = new URL(value);
@@ -20,43 +21,25 @@ export function normalizeEndpoint(value) {
   return url.toString();
 }
 
-async function modelServiceError(response, key) {
-  const status = response.status;
-  const fallback = status === 401 || status === 403 ? '密钥无效或无权使用此模型'
-    : status === 402 ? '模型账户余额不足'
-    : status === 429 ? '请求过于频繁或额度已用完'
-    : status === 400 ? '模型服务返回错误 400：请核对接口地址、模型 ID 和请求参数'
-    : `模型服务返回错误 ${status}`;
-  let body;
-  try { body = await response.json(); } catch { return new Error(fallback); }
-  const message = typeof body?.error === 'string' ? body.error
-    : typeof body?.error?.message === 'string' ? body.error.message
-    : typeof body?.message === 'string' ? body.message : '';
-  const detail = message.replaceAll(String(key), '[已隐藏]')
-    .replace(/Bearer\s+[^\s,;]+/gi, 'Bearer [已隐藏]')
-    .replace(/sk-[\w-]+/gi, '[已隐藏]')
-    .replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 300);
-  if (!detail) return new Error(fallback);
-  return new Error(`${status === 401 || status === 403 || status === 402 || status === 429 ? fallback : `模型服务返回错误 ${status}`}：${detail}`);
-}
-
 export async function requestChat({ endpoint, key, model, messages, maxTokens = 2200, signal, temperature = 0.2, jsonMode = false, tools, toolChoice, assistant = false }) {
   const url = normalizeEndpoint(endpoint);
   if (!key || !model) throw new Error('请填写模型名称和 API 密钥');
-  let response;
-  try {
-    response = await fetch(url, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify({ model, messages, temperature, ...(maxTokens == null ? {} : { max_tokens: maxTokens }), ...(tools ? { tools, tool_choice: toolChoice } : jsonMode ? { response_format: { type: 'json_object' } } : {}) }), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000), dispatcher: process.env.YINGXING_PUBLIC === '1' ? publicModelDispatcher() : modelDispatcher(url) });
-  } catch (error) {
-    if (error.name === 'AbortError') throw error;
-    if (error.name === 'TimeoutError') throw new Error('连接模型服务商超时，请检查网络或代理');
-    throw new Error('无法连接模型服务商，请检查网络、代理和接口地址');
-  }
-  if (!response.ok) {
-    throw await modelServiceError(response, key);
-  }
-  const body = await response.json();
-  const choice = body.choices?.[0];
-  return choice;
+  return withModelRetry(async () => {
+    let response, body;
+    try {
+      response = await fetch(url, { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify({ model, messages, temperature, ...(maxTokens == null ? {} : { max_tokens: maxTokens }), ...(tools ? { tools, tool_choice: toolChoice } : jsonMode ? { response_format: { type: 'json_object' } } : {}) }), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000), dispatcher: process.env.YINGXING_PUBLIC === '1' ? publicModelDispatcher() : modelDispatcher(url) });
+      body = await response.text();
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error.name === 'AbortError') throw error;
+      const message = error.name === 'TimeoutError' ? '连接模型服务商超时，请稍后重试' : '无法连接模型服务商，请检查网络、代理和接口地址';
+      throw Object.assign(new Error(message), { retryable: true });
+    }
+    if (!response.ok) throw modelServiceError(response.status, body, key, response.headers.get('retry-after'));
+    let data;
+    try { data = JSON.parse(body); } catch { throw new Error('模型返回内容不是有效 JSON'); }
+    return data.choices?.[0];
+  }, { signal });
 }
 
 export async function callAssistant(input) {

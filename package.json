@@ -1,6 +1,6 @@
 {
   "name": "yuan-notes",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "private": true,
   "engines": {
     "node": ">=24"
@@ -62,6 +62,7 @@
       "src/aiNoteOutline.js",
       "src/aiNoteVersions.js",
       "src/aiNoteRequest.js",
+      "src/modelRetry.js",
       "src/libraryFolders.js",
       "src/assistantProtocol.js",
       "desktop/**/*",

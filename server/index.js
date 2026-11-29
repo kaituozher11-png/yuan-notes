@@ -292,7 +292,7 @@ app.post('/api/assistant/turn', async (req, res) => {
   const controller = new AbortController();
   const disconnected = () => { if (!res.writableEnded) controller.abort(); };
   res.on('close', disconnected);
-  try { res.json(await callAssistant({ ...req.body, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(120000)]) })); }
+  try { res.json(await callAssistant({ ...req.body, signal: controller.signal })); }
   catch (err) { if (!controller.signal.aborted) error(res, err); }
   finally { res.off('close', disconnected); }
 });
@@ -304,7 +304,7 @@ app.post('/api/generate', async (req, res) => {
     const s = await getState(); const doc = currentDoc(s, req.body.docId); const page = Number(req.body.page);
     if (!doc || !Number.isInteger(page) || page < 1 || page > doc.pages) return res.status(404).json({ error: '原文页不存在' });
     const existing = s.notes.filter((n) => n.docId === doc.id && n.page === page && n.kind === 'ai' && !n.deleted).at(-1);
-    const ai = await generatePage({ ...req.body, page, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(req.body.mode === 'adaptive' ? 240000 : 120000)]) });
+    const ai = await generatePage({ ...req.body, page, signal: controller.signal });
     controller.signal.throwIfAborted();
     if (req.body.preview) {
       const token = crypto.randomUUID();

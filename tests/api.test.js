@@ -150,13 +150,17 @@ test('document and note API preserves personal work across generation', async (t
   assert.equal((await request(base, `/api/notes/${created.data.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deleted: false }) })).data.deleted, false);
   assert.equal((await request(base, '/api/notes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ docId, page: 2 }) })).status, 400);
 
-  let receivedImage = false, responseMode = 'normal';
+  let receivedImage = false, responseMode = 'normal', transientCalls = 0;
   const modelServer = http.createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
     assert.equal(Object.hasOwn(body, 'max_tokens'), false);
     receivedImage = !!body.messages[1].content.find((part) => part.type === 'image_url')?.image_url.url.startsWith('data:image/jpeg;base64,');
     res.setHeader('content-type', 'application/json');
+    if (responseMode === 'retry' && ++transientCalls <= 2) {
+      res.writeHead(503, { 'Retry-After': '0' });
+      return res.end(JSON.stringify({ error: { message: '暂时不可用 request id: api-retry' } }));
+    }
     if (responseMode === 'continue') {
       const content = body.messages.length === 2 ? '{"summary":"完整公式 $\\\\frac{a}' : '{b}$ 与说明","concepts":[],"important":[],"cautions":[],"formula":[],"quiz":[]}';
       return res.end(JSON.stringify({ choices: [{ finish_reason: body.messages.length === 2 ? 'length' : 'stop', message: { content } }] }));
@@ -232,4 +236,12 @@ test('document and note API preserves personal work across generation', async (t
   assert.deepEqual(split.data.ai.sections.map(s => s.title), outline);
   assert.deepEqual(split.data.ai.sections.map(s => s.content), outline.map(title => `${title}的完整说明 $E=mc^2$`));
   assert.deepEqual((await request(base, '/api/state')).data.notes.slice(0, beforeFailure.length), beforeFailure);
+  const beforeRetry = (await request(base, '/api/state')).data.notes;
+  responseMode = 'retry';
+  const retry = await request(base, '/api/generate', options(model));
+  assert.equal(retry.status, 200); assert.equal(transientCalls, 3);
+  assert.equal(retry.data.generationVersion, 7);
+  const afterRetry = (await request(base, '/api/state')).data.notes;
+  assert.equal(afterRetry.length, beforeRetry.length + 1, '503 transport retries save exactly one note');
+  assert.deepEqual(afterRetry.slice(0, beforeRetry.length), beforeRetry);
 });

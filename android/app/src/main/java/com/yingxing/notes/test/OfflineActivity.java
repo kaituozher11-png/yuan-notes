@@ -144,6 +144,7 @@ public class OfflineActivity extends Activity {
         public void request(String id, String endpoint, String payload, String key) {
             modelWorker.execute(() -> {
                 int status = 0;
+                String retryAfter = "";
                 byte[] bytes;
                 HttpsURLConnection connection = null;
                 try {
@@ -172,6 +173,8 @@ public class OfflineActivity extends Activity {
                         output.write(payload.getBytes(StandardCharsets.UTF_8));
                     }
                     status = connection.getResponseCode();
+                    String retryHeader = connection.getHeaderField("Retry-After");
+                    retryAfter = retryHeader == null ? "" : retryHeader;
                     InputStream input = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
                     bytes = input == null ? new byte[0] : readLimited(input);
                 } catch (Exception error) {
@@ -182,8 +185,9 @@ public class OfflineActivity extends Activity {
                 }
                 String encoded = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP);
                 int resultStatus = status;
+                String resultRetryAfter = retryAfter;
                 runOnUiThread(() -> {
-                    if (webView != null) webView.evaluateJavascript("window.__yuanModelResponse(" + JSONObject.quote(id) + "," + resultStatus + "," + JSONObject.quote(encoded) + ")", null);
+                    if (webView != null) webView.evaluateJavascript("window.__yuanModelResponse(" + JSONObject.quote(id) + "," + resultStatus + "," + JSONObject.quote(encoded) + "," + JSONObject.quote(resultRetryAfter) + ")", null);
                 });
             });
         }

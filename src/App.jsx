@@ -2351,7 +2351,7 @@ export default function App({ account, onAccount }) {
                         <progress value={progress.done} max={progress.total} />
                         <small>
                           {busy
-                            ? `正在处理第 ${progress.page} 页`
+                            ? `正在处理第 ${progress.page} 页；服务临时繁忙时会自动等待并重试`
                             : progress.errors.length
                               ? `处理结束，${progress.generated ?? 0} 页已新增版本，${progress.errors.length} 页生成失败`
                               : progress.done < progress.total ? `已停止，${progress.generated ?? 0} 页已新增版本` : `全部完成，${progress.generated ?? 0} 页已新增版本`}
