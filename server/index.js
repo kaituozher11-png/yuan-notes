@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { ZipFile } from 'yazl';
 import { dataDir, getDataDir, currentUserId, runForUser, clearUserState, getState, mutate } from './store.js';
 import { importDocument, pdfPath, pageText } from './documents.js';
-import { callAssistant, callModel, generatePage } from './agent.js';
-import { validateMarkup } from './markup.js';
+import { callAssistant, callModel, generatePage, explainStickies } from './agent.js';
+import { validateMarkup, mergeMarkup, appendMarkup } from './markup.js';
 import { createAuth } from './auth.js';
 import { createFolder, folderName, folderTarget } from '../src/libraryFolders.js';
 import { appendGeneratedNote } from '../src/aiNoteVersions.js';
@@ -217,21 +217,24 @@ app.get('/api/docs/:id/pages/:page/text', async (req, res) => {
     res.json({ text: await pageText(doc.id, page) });
   } catch (err) { error(res, err); }
 });
-app.put('/api/docs/:id/pages/:page/markup', async (req, res) => {
+app.route('/api/docs/:id/pages/:page/markup').put(saveMarkup).patch(saveMarkup);
+async function saveMarkup(req, res) {
   try {
-    const markup = validateMarkup(req.body);
     const saved = await mutate((s) => {
       const doc = currentDoc(s, req.params.id);
       const page = Number(req.params.page);
       if (!doc || !Number.isInteger(page) || page < 1 || page > doc.pages) throw new Error('原文页不存在');
+      const previous = doc.markup?.[page];
+      const addition = req.method === 'PATCH' ? appendMarkup(previous,req.body) : null;
+      const markup = addition?.markup ?? (req.body.base ? mergeMarkup(previous,req.body.base,req.body) : validateMarkup(req.body));
       doc.markup ||= {};
       doc.markup[page] = markup;
       doc.updatedAt = new Date().toISOString();
-      return markup;
+      return addition ? { added:addition.added } : markup;
     });
     res.json(saved);
   } catch (err) { error(res, err); }
-});
+}
 app.patch('/api/docs/:id', async (req, res) => {
   try {
     const doc = await mutate((s) => {
@@ -288,11 +291,12 @@ app.put('/api/templates/:id', async (req, res) => {
 });
 app.delete('/api/templates/:id', async (req, res) => { await mutate((s) => { s.templates = s.templates.filter((t) => t.id !== req.params.id); }); res.json({ ok: true }); });
 app.post('/api/models/test', async (req, res) => { try { res.json(await callModel({ ...req.body, test: true })); } catch (err) { error(res, err); } });
-app.post('/api/assistant/turn', async (req, res) => {
+app.post(['/api/assistant/turn','/api/assistant/explain','/api/assistant/visual'], async (req, res) => {
   const controller = new AbortController();
   const disconnected = () => { if (!res.writableEnded) controller.abort(); };
   res.on('close', disconnected);
-  try { res.json(await callAssistant({ ...req.body, signal: controller.signal })); }
+  const run = req.path.endsWith('/turn') ? callAssistant : explainStickies;
+  try { res.json(await run({ ...req.body, visual:req.path.endsWith('/visual'), signal: controller.signal })); }
   catch (err) { if (!controller.signal.aborted) error(res, err); }
   finally { res.off('close', disconnected); }
 });

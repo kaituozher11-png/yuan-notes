@@ -1,6 +1,6 @@
 {
   "name": "yuan-notes",
-  "version": "0.3.6",
+  "version": "0.3.13",
   "private": true,
   "engines": {
     "node": ">=24"
@@ -65,6 +65,8 @@
       "src/modelRetry.js",
       "src/libraryFolders.js",
       "src/assistantProtocol.js",
+      "src/stickyExplanations.js",
+      "src/visualReading.js",
       "desktop/**/*",
       "package.json"
     ],

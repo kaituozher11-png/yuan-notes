@@ -35,7 +35,14 @@
 
 .rich-note-surface .rich-formula {
   display: inline-block;
-  vertical-align: baseline;
+  vertical-align: middle;
+  box-sizing: border-box;
+  max-width: 100%;
+  margin-inline: 0;
+  overflow-x: auto;
+  white-space: normal;
+  word-break: normal;
+  overflow-wrap: normal;
   padding: 0 2px;
   border-bottom: 1px dotted #86b9b4;
   cursor: pointer;

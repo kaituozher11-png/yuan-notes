@@ -1,8 +1,10 @@
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { pdfDocumentOptions } from './pdfAssets';
-import { generateOrganizedNote, validateGenerationMode, validateAiGuidance, validateAiOutline } from './aiNoteOutline';
+import { generateOrganizedNote, validateGenerationMode, validateAiGuidance, validateAiOutline, sourceExcerpt } from './aiNoteOutline';
 import { requestAssistantTurn } from './assistantProtocol';
+import { explainStickyBatch } from './stickyExplanations';
+import { readVisualContent } from './visualReading';
 import { requestNoteJson } from './aiNoteRequest';
 import { modelServiceError, withModelRetry } from './modelRetry';
 
@@ -58,6 +60,12 @@ export async function callOfflineAssistant(input) {
       ...(tools ? { tools, tool_choice: toolChoice } : jsonMode ? { response_format: { type: 'json_object' } } : {}),
     }, input.key, input.signal);
   });
+}
+
+export function explainOfflineStickies(input) {
+  const read = input.visual ? readVisualContent : explainStickyBatch;
+  return read(input, messages => offlineChat(normalizeModelEndpoint(input.endpoint),
+    {model:input.model,messages,temperature:.2},input.key,input.signal));
 }
 
 export async function readOfflineText(docId, page, loadPdf) {
@@ -122,11 +130,13 @@ export async function callOfflineModel({ endpoint, key, model, page, text, image
   return generateOrganizedNote({ page, outline, guidance, mode, signal, request });
 }
 
-export async function generateOfflinePage({ docId, page, endpoint, key, model, vision, outline, mode = 'template', guidance = '', signal }, loadPdf) {
+export async function generateOfflinePage({ docId, page, endpoint, key, model, vision, outline, mode = 'template', guidance = '', signal, excerpt }, loadPdf) {
   if (!modelOnline()) throw new Error('无法生成智能笔记，请联网');
   validateGenerationMode(mode);
   if (mode === 'template' && outline !== undefined) validateAiOutline(outline);
   validateAiGuidance(guidance);
+  const selected = sourceExcerpt(excerpt);
+  if (selected) return callOfflineModel({endpoint,key,model,page,...selected,outline,mode,guidance,signal});
   const loading = pdfjs.getDocument({ data: await loadPdf(docId), ...pdfDocumentOptions });
   let text;
   let image;

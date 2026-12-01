@@ -15,9 +15,16 @@ export function modelServiceError(status, body, key, retryAfter) {
   try { data = typeof body === 'string' ? JSON.parse(body) : body; } catch { /* HTML gateway errors use a safe status message. */ }
   const message = typeof data?.error === 'string' ? data.error : data?.error?.message || data?.message || '';
   const code = String(data?.error?.code || data?.error?.type || data?.code || '');
-  const permanent = /insufficient_quota|quota_exceeded|billing|credit|balance|余额|额度.*(?:不足|用完)|欠费/i.test(`${code} ${message}`);
+  const reason = `${code} ${message}`;
+  const subscriptionQuota = /subscription[ _-]quota[ _-](?:insufficient|exceeded|exhausted)|insufficient[ _-]subscription[ _-]quota|no active subscription|订阅(?:额度|配额)(?:不足|用完|已耗尽)|未配置订阅/i.test(reason);
+  const prechargeFailed = /预扣(?:费)?(?:额度|配额|款)?失败|failed to pre[-_ ]?(?:consume|deduct|charge)(?: quota)?|pre[-_ ]?(?:consume|deduct|charge)(?:[ _-]quota)?[ _-]failed/i.test(reason);
+  const insufficientFunds = /insufficient[ _-](?:quota|funds|balance|credits?)|quota[ _-](?:exceeded|exhausted|insufficient)|(?:余额|额度|配额)(?:已)?(?:不足|用完|耗尽)|欠费/i.test(reason);
+  const permanent = subscriptionQuota || prechargeFailed || insufficientFunds || /billing|credit|balance|余额|额度.*(?:不足|用完)/i.test(reason);
   const temporary = temporaryStatuses.has(status) && !permanent;
-  const fallback = status === 401 || status === 403 ? '密钥无效或无权使用此模型'
+  const fallback = subscriptionQuota ? '服务商未能为本次请求分配订阅额度，请核对订阅适用的模型和令牌分组'
+    : prechargeFailed ? '服务商拒绝了本次请求的额度预扣，请在服务商用量记录中核对扣费来源和可用额度'
+    : insufficientFunds ? '模型账户余额或额度不足'
+    : status === 401 || status === 403 ? '密钥无效或无权使用此模型'
     : status === 402 || permanent ? '模型账户余额或额度不足'
     : status === 429 ? '模型服务请求过于频繁，请稍后重试'
     : temporary ? `模型服务暂时繁忙或连接中断（${status}），不表示模型不可用`

@@ -5,7 +5,7 @@ import { NodeSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
 import { AlignCenter, AlignLeft, AlignRight, Bold, ImagePlus, Italic, List, ListTree, PenLine, Sigma, Trash2, Type, X } from 'lucide-react';
-import katex from 'katex';
+import { renderNoteFormula } from './noteFormula';
 import Drawing from './Drawing';
 import { blockToRich } from './richDocument';
 import { imageWidth } from './imageLayout';
@@ -21,10 +21,10 @@ function embeddedAttrs(element, name) {
 function FormulaView({ node }) {
   const latex = node.attrs.latex || '';
   let html;
-  try { html = katex.renderToString(latex || '\\square', { displayMode: false, throwOnError: true, trust: false }); }
+  try { html = renderNoteFormula(latex || '\\square').html; }
   catch { html = null; }
   return <NodeViewWrapper as="span" className="rich-formula" contentEditable={false} data-formula-id={node.attrs.id} title="选中公式进行编辑">
-    {html ? <span dangerouslySetInnerHTML={{ __html: html }}/> : <span>{latex}</span>}
+    {html ? <span dangerouslySetInnerHTML={{ __html: html }}/> : <span title={latex}>公式待修正，点击编辑</span>}
   </NodeViewWrapper>;
 }
 
@@ -176,7 +176,7 @@ export default function RichNoteEditor({ block, onChange, onInsertMindMap }) {
       <button type="button" title="项目符号" aria-label="项目符号" onClick={() => editor.chain().focus().toggleBulletList().run()}><List size={17}/></button>
       <span className="rich-toolbar-divider"/>
       <button type="button" title="插入公式" aria-label="插入公式" onClick={insertFormula}><Sigma size={17}/></button>
-      <button type="button" title="插入图片" aria-label="插入图片" disabled={uploading} onClick={() => { uploadPosition.current = editor.state.selection.from; input.current?.click(); }}><ImagePlus size={17}/></button>
+      <button type="button" title="插入图片" aria-label="插入图片" data-assistant-file="" disabled={uploading} onClick={() => { uploadPosition.current = editor.state.selection.from; input.current?.click(); }}><ImagePlus size={17}/></button>
       <button type="button" title="插入手写" aria-label="插入手写" onClick={() => insertTool('noteDrawing')}><PenLine size={17}/></button>
       <button type="button" title="新增独立思维导图" aria-label="新增独立思维导图" onClick={onInsertMindMap}><ListTree size={17}/></button>
       {uploading && <span className="rich-uploading">图片上传中…</span>}

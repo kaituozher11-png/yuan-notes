@@ -63,6 +63,20 @@ test('assistant protocol rejects unsupported, truncated and oversized instructio
   assert.deepEqual(parseAssistantTurn('```json\n{"reply":"你好","tool":null}\n```'), { reply: '你好', tool: null });
 });
 
+test('assistant validates formula parts and rich edits before saving, preserving all blocks on failure', async () => {
+  const {state, execute} = fixture();
+  const docId = state.docs[0].id;
+  const good = '\\hat{\\boldsymbol\\Psi}_{\\mathrm{fin}}^H[m]';
+  const note = await execute('create_note',{docId,page:1,title:'公式',parts:[{type:'formula',text:good+'}'}]});
+  const stored = state.notes.find(n=>n.id===note.id);
+  assert.equal(stored.blocks[0].rich.content[0].content[0].attrs.latex,good);
+  const before = structuredClone(stored);
+  const bad = '\\frac{a}';
+  await assert.rejects(execute('append_content',{noteId:note.id,parts:[{type:'text',text:'说明'},{type:'formula',text:bad}]}),/公式无法排版/);
+  await assert.rejects(execute('update_block',{noteId:note.id,blockId:stored.blocks[0].id,block:{type:'mixed',rich:{type:'doc',content:[{type:'paragraph',content:[{type:'formulaInline',attrs:{latex:bad}}]}]}}}),/未写入/);
+  assert.deepEqual(stored,before);
+});
+
 test('assistant uses the existing model connection and hides a rejected key', async t => {
   let errorMode = false;
   const server = http.createServer(async (req, res) => {
@@ -289,6 +303,16 @@ test('assistant selects adaptive generation unless user requests a template and 
   await f.execute('generate_notes', { docId: 'doc1', pages: [3] }); assert.equal(f.writes.filter(w => w[0] === '/generate').at(-1)[2].mode, 'adaptive');
   await f.execute('preview_generation', { docId: 'doc1', page: 1, mode: 'adaptive' }); assert.equal(f.writes.filter(w => w[0] === '/generate').at(-1)[2].mode, 'adaptive');
   const count = f.writes.length; await assert.rejects(f.execute('generate_notes', { docId: 'doc1', pages: [1], mode: 'unknown' })); assert.equal(f.writes.length, count);
+});
+
+test('逐页生成与预览实际收到用户长期偏好及当前要求',async()=>{
+  const f=fixture();
+  f.env.preferences=['每条公式保留原编号'];
+  for (const [name,range] of [['generate_notes',{pages:[1]}],['preview_generation',{page:1}]]) {
+    await f.execute(name,{docId:'doc1',...range,guidance:'这次只整理式59'});
+    const sent=f.writes.filter(w=>w[0]==='/generate').at(-1)[2];
+    assert.match(sent.guidance,/每条公式保留原编号/);assert.ok(sent.guidance.endsWith('这次只整理式59'));
+  }
 });
 
 test('new mind maps ignore missing, negative and excessive model coordinates but existing node moves stay validated', async () => {

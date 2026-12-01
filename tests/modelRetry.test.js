@@ -27,6 +27,46 @@ test('temporary provider responses retry with increasing delays, keeping permane
   }
 });
 
+test('subscription quota refusals preserve provider details and do not retry or report an invalid key', async () => {
+  for (const status of [401, 402, 403, 429, 503]) {
+    for (const reason of ['订阅额度不足或未配置订阅: subscription quota insufficient, need=7', 'subscription quota insufficient, need=7']) {
+      await assert.rejects(withModelRetry(() => {
+        throw modelServiceError(status, {error:{message:reason+' (request id: quota-fixture)'}});
+      }, {wait: () => assert.fail('retried a subscription refusal')}), error => {
+        assert.match(error.message, /本次请求分配订阅额度/);
+        assert.match(error.message, /need=7.*quota-fixture/);
+        assert.doesNotMatch(error.message, /密钥无效/);
+        return true;
+      });
+    }
+  }
+  assert.match(modelServiceError(403, {error:{message:'Invalid API key'}}).message, /密钥无效/);
+});
+
+test('assistant surfaces the provider precharge refusal once with both amounts and the request ID', async t => {
+  let calls = 0;
+  const message = '预扣费额度失败, 用户剩余额度: ¥0.000728, 需要预扣费额度: ¥0.003020 (request id: precharge-fixture)';
+  const server = http.createServer((req, res) => {
+    calls++;
+    res.writeHead(403, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message, code: 'insufficient_user_quota' } }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const input = { endpoint: `http://127.0.0.1:${server.address().port}/v1`, model: 'fixture', key: 'test-only',
+    namedTools: true, history: [{role:'user',content:'把第5页翻译并写入笔记'}], context: {} };
+  await assert.rejects(callAssistant(input), error => {
+    assert.match(error.message, /服务商拒绝了本次请求的额度预扣/);
+    assert.ok(error.message.includes(message));
+    assert.doesNotMatch(error.message, /密钥无效/);
+    return true;
+  });
+  assert.equal(calls, 1);
+  assert.equal(modelServiceError(429, {error:{message}}).retryable, false);
+  assert.match(modelServiceError(403, {error:{code:'insufficient_quota'}}).message, /额度不足/);
+  assert.match(modelServiceError(401, {error:{message:'Invalid API key'}}).message, /密钥无效/);
+});
+
 test('persistent 503 stops after three retries and preserves request ID without leaking credentials', async () => {
   let calls = 0;
   await assert.rejects(withModelRetry(async () => {

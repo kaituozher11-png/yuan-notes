@@ -4,6 +4,10 @@ import { freeNoteBlocks, partsToRich } from './richDocument.js';
 import { folderName, folderTarget } from './libraryFolders.js';
 import { SHAPES, autoLayout, mapDimensions, MAX_MAP_SIZE, normalizeMap, nodeSize, newNode, prepareGeneratedMindMap, styleMindMap } from './mindMapModel.js';
 import { validateMarkup } from '../server/markup.js';
+import { sourcePages, sourceTargetTask, editMarkupTask } from './assistantSource.js';
+import { annotateSourceTask } from './sourceStickies.js';
+import { generationWithPreferences } from './assistantLearning.js';
+import { assistantFormula } from './noteFormula.js';
 
 const uid = () => crypto.randomUUID();
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -73,7 +77,8 @@ function mapOf(part, limit = 100, generated = false) {
 function partOf(part, env, generated = false) {
   check(object(part));
   const id = part.id || uid();
-  if (part.type === 'text' || part.type === 'formula') return { id, type: part.type, text: str(part.text, 20000, '内容', true) };
+  if (part.type === 'text') return { id, type: part.type, text: str(part.text, 20000, '内容', true) };
+  if (part.type === 'formula') return { id, type: part.type, text: assistantFormula(str(part.text, 20000, '公式')) };
   if (part.type === 'image') return { id, type: 'image', data: imageSource(part.data, env), text: str(part.text || '', 500, '图片说明', true), width: number(part.width ?? 100, 20, 100), align: ['left', 'center', 'right'].includes(part.align) ? part.align : 'left' };
   if (part.type === 'drawing') return { id, type: 'drawing', strokes: drawingOf(part.strokes || []), height: number(part.height || 420, 420, 3300) };
   if (part.type === 'mindmap') return { id, type: 'mindmap', ...mapOf(part, 100, generated) };
@@ -91,7 +96,7 @@ function richOf(doc, env) {
       if (node.marks) result.marks = node.marks.map(mark => { check(['bold', 'italic', 'strike', 'code', 'underline'].includes(mark.type), '不支持的文字样式'); return { type: mark.type }; });
       return result;
     }
-    if (type === 'formulaInline') return { type, attrs: { id: node.attrs?.id || uid(), latex: str(node.attrs?.latex || '', 12000, '公式', true) } };
+    if (type === 'formulaInline') return { type, attrs: { id: node.attrs?.id || uid(), latex: assistantFormula(str(node.attrs?.latex, 12000, '公式')) } };
     if (type === 'noteImage') { const part = partOf({ type: 'image', data: node.attrs?.src, text: node.attrs?.alt, width: node.attrs?.width, align: node.attrs?.align }, env); return { type, attrs: { src: part.data, alt: part.text, width: part.width, align: part.align } }; }
     if (type === 'noteDrawing') return { type, attrs: { strokes: drawingOf(node.attrs?.strokes || []), height: number(node.attrs?.height || 420, 420, 3300) } };
     check(['doc', 'paragraph', 'heading', 'bulletList', 'orderedList', 'listItem', 'blockquote', 'hardBreak', 'horizontalRule', 'codeBlock'].includes(type), '不支持的富文本节点');
@@ -115,7 +120,7 @@ const noteInfo = note => ({ id: note.id, docId: note.docId, page: note.page, tit
 
 export function assistantContext(state, current, attachments = []) {
   const doc = state.docs.find(item => item.id === current.docId && !item.deleted);
-  return { current: doc ? { document: docInfo(doc), page: current.page, noteId: current.noteId || null, selection: String(current.selection || '').slice(0, 3000), rect: current.rect || null } : null,
+  return { current: doc ? { document: docInfo(doc), scope:current.scope || 'document', readingPage:current.page, noteId: current.noteId || null, selection: String(current.selection || '').slice(0, 3000), rect: current.rect || null } : null,
     documents: state.docs.filter(item => !item.deleted).slice(0, 30).map(docInfo), folders: (state.folders || []).slice(0, 80),
     templates: state.templates.slice(0, 30), attachments, documentCount: state.docs.filter(item => !item.deleted).length };
 }
@@ -142,14 +147,97 @@ export async function prepareAssistantTool(tool, env) {
     const fresh = (await env.api('/state')).docs.find(item => item.id === doc.id && !item.deleted);
     check(fresh, '资料已移入回收站'); pageOf(fresh, page);
   };
+  async function generationExcerpt(doc,pages) {
+    const current = env.current;
+    if ((args.scope ?? (current?.docId===doc.id ? current.scope : 'document'))!=='selection') return undefined;
+    check(current?.docId===doc.id && pages.length===1 && pages[0]===current.page,'选区不在目标资料页');
+    if (current.selection) return {text:current.selection};
+    check(current.rect,'请先选择文字或框选原文');
+    check(env.model?.vision,'框选区域需要支持图片的模型，也可直接选择原文文字');
+    const reader = await env.openPdf(doc.id,env.signal);
+    try { return {image:await reader.crop(current.page,current.rect)}; }
+    finally { await reader.close(); }
+  }
   switch (tool.name) {
+    case 'plan_task': {
+      check(Array.isArray(args.steps) && args.steps.length && args.steps.length<=64,'请列出有效的任务步骤');
+      const steps=args.steps.map(item=>{
+        check(Object.hasOwn(assistantTools,item?.tool) && !['plan_task','ask_user'].includes(item.tool),'计划包含未知操作');
+        check(item.args===undefined || object(item.args) && JSON.stringify(item.args).length<=1600,'步骤目标参数无效');
+        const readPages=item.readPages;
+        check(readPages===undefined || readPages==='document' || Array.isArray(readPages) && readPages.length>0 && readPages.every(p=>Number.isSafeInteger(p) && p>=1),'取材页码无效');
+        return {goal:str(item.goal,240,'步骤目标'),tool:item.tool,...(item.args?{args:item.args}:{}),...(readPages?{readPages}:{})};
+      });
+      return task('任务计划 · '+steps.map(s=>s.goal).join(' → '),async()=>({steps}));
+    }
+    case 'ask_user': {
+      const question=str(args.question,1000,'问题');
+      return task('需要补充信息',async()=>({question}));
+    }
+    case 'inspect_controls': {
+      const query = str(args.query ?? '',160,'控件名称',true), offset = args.offset ?? 0;
+      check(Number.isSafeInteger(offset) && offset>=0,'起点无效');
+      return task('查看当前编辑器的可用操作',async()=>env.controls.inspect({query,offset}));
+    }
+    case 'read_visual': {
+      const question=str(args.question,1600,'图像阅读问题');
+      check(env.model?.vision,'请使用支持图片的模型连接');
+      const doc=args.source===undefined ? docBy(args.docId ?? env.current?.docId) : null;
+      const page=doc ? pageOf(doc,args.page) : null;
+      const rect=args.rect ?? {x:0,y:0,width:1,height:1};
+      const source=doc?null:imageSource(args.source,env);
+      if (!doc) check(args.docId===undefined && args.page===undefined && args.rect===undefined,'请选择图片引用或原文页');
+      check([rect.x,rect.y,rect.width,rect.height].every(Number.isFinite) && rect.x>=0 && rect.y>=0 && rect.width>0 && rect.height>0 && rect.x+rect.width<=1.000001 && rect.y+rect.height<=1.000001,'图片范围无效');
+      return task(doc?'阅读《'+doc.name+'》第'+page+'页图像':'阅读笔记图片',async()=>{
+        let image;
+        if (doc) {
+          const reader=await env.openPdf(doc.id,env.signal);
+          try { image=await reader.crop(page,rect); } finally { await reader.close(); }
+        } else image=source.startsWith('data:')?source:await env.imageData(source);
+        const result=await env.api('/assistant/visual',{method:'POST',signal:env.signal,body:JSON.stringify({...env.model,image,question})});
+        return {...result,...(doc?{document:docInfo(doc),page,rect}:{})};
+      });
+    }
+    case 'use_control': {
+      const name = env.controls.label(args.id);
+      if (args.value!==undefined) str(args.value,4000,'输入值',true);
+      return task('操作编辑器中的“'+name+'”',()=>env.controls.activate(args));
+    }
+    case 'browse_library': {
+      fields(args,['folderId','filter','query']);
+      if ('folderId' in args) folderTarget(state,args.folderId);
+      if ('filter' in args) check(['all','ungenerated','mine'].includes(args.filter),'筛选条件无效');
+      if ('query' in args) str(args.query,300,'搜索词',true);
+      return task('浏览和筛选资料库',()=>env.feature({...args,feature:'browse_library'}));
+    }
+    case 'model_connection': {
+      fields(args,['action','id','model']);
+      const actions={list:'查看模型连接',select:'切换模型连接',test:'测试模型连接',delete:'删除模型连接',edit_id:'修改模型ID',add:'添加模型连接',unlock:'解锁模型连接'};
+      check(Object.hasOwn(actions,args.action),'模型操作无效');
+      const connection = ['list','add'].includes(args.action) ? null : env.connections().find(m=>m.id===args.id);
+      if (!['list','add'].includes(args.action)) check(connection,'模型连接不存在，请先查看已保存的连接');
+      if (args.action==='edit_id') str(args.model,200,'模型ID');
+      return task(actions[args.action]+(connection?' · '+connection.name:''),async()=>args.action==='list'?env.connections():env.feature({...args,feature:'model_connection'}));
+    }
+    case 'annotate_source': {
+      const doc=docBy(args.docId ?? env.current?.docId);
+      const range=args.target==='selection' && args.pages===undefined && args.page===undefined ? {...args,scope:'selection'} : args;
+      return annotateSourceTask(doc,args,sourcePages(doc,range,env.current),env);
+    }
+    case 'locate_source': case 'mark_source':
+      return sourceTargetTask(tool.name,args,docBy(args.docId ?? env.current?.docId),env);
+    case 'edit_markup':
+      return editMarkupTask(args,docBy(args.docId ?? env.current?.docId),env);
     case 'search': {
       const query = str(args.query ?? '', 300, '关键词', true).toLocaleLowerCase();
       check(args.deleted === undefined || typeof args.deleted === 'boolean');
       const deleted = !!args.deleted;
       const docs = state.docs.filter(item => !!item.deleted === deleted && `${item.name} ${item.filename} ${item.course}`.toLocaleLowerCase().includes(query));
       const notes = state.notes.filter(item => !!item.deleted === deleted && state.docs.some(doc => doc.id === item.docId && !doc.deleted) && JSON.stringify([item.title, item.ai, item.blocks]).toLocaleLowerCase().includes(query));
-      return task(`查找${query || '资料库'}`, async () => ({ documents: docs.slice(0, 60).map(docInfo), notes: notes.slice(0, 60).map(noteInfo), folders: (state.folders || []).filter(item => item.name.toLocaleLowerCase().includes(query)), templates: state.templates, documentMatches: docs.length, noteMatches: notes.length, truncated: docs.length > 60 || notes.length > 60 }));
+      const offset=args.offset ?? 0;
+      check(Number.isSafeInteger(offset) && offset>=0,'搜索起点无效');
+      const folders=(state.folders || []).filter(item => item.name.toLocaleLowerCase().includes(query));
+      return task(`查找${query || '资料库'}`, async () => ({ documents: docs.slice(offset,offset+60).map(docInfo), notes: notes.slice(offset,offset+60).map(noteInfo), folders:folders.slice(offset,offset+60), templates: state.templates.slice(offset,offset+60), documentMatches: docs.length, noteMatches: notes.length, truncated: Math.max(docs.length,notes.length,folders.length,state.templates.length)>offset+60 }));
     }
     case 'read_page': {
       const doc = docBy(args.docId); const page = pageOf(doc, args.page);
@@ -209,9 +297,12 @@ export async function prepareAssistantTool(tool, env) {
     }
     case 'create_note': {
       const doc = docBy(args.docId); const page = pageOf(doc, args.page); const title = str(args.title, 100, '笔记标题');
-      const blocks = args.parts ? appendParts([], args.parts, env) : [];
+      const template = args.templateId ? state.templates.find(t=>t.id===args.templateId) : null;
+      if (args.templateId) check(template,'笔记模板不存在');
+      const initial = template ? [{id:uid(),type:'mixed',rich:{type:'doc',content:template.sections.flatMap(text=>[{type:'heading',attrs:{level:2},content:[{type:'text',text}]},{type:'paragraph'}])}}] : [];
+      const blocks = args.parts ? appendParts(initial, args.parts, env) : initial;
       return task(`在《${doc.name}》第${page}页新建笔记“${title}”`, async () => {
-        const made = await request('/notes', 'POST', { docId: doc.id, page, title, blocks });
+        const made = await request('/notes', 'POST', { docId: doc.id, page, title, blocks,...(template ? {style:template.style} : {}) });
         return noteInfo(made);
       });
     }
@@ -325,7 +416,11 @@ export async function prepareAssistantTool(tool, env) {
         const previous = index >= 0 ? links[index] : {};
         const quote = args.quote === undefined ? previous.quote || '' : str(args.quote, 3000, '原文选区', true);
         const rect = args.rect || (args.quote === undefined ? previous.rect || null : null);
-        const link = { ...previous, id: args.linkId || uid(), docId: doc.id, page, quote, rect, rects: args.rect ? [args.rect] : args.quote !== undefined ? [] : previous.rects || [], ...(args.annotations ? { annotations } : {}), type: rect ? 'region' : quote ? 'text' : 'page' };
+        const selection = env.current;
+        const matchedSelection = selection?.docId===doc.id && selection.page===page && quote && selection.selection===quote;
+        const rects = args.rect ? [args.rect] : args.rects || (matchedSelection && selection.rects) || (args.quote !== undefined ? [] : previous.rects || []);
+        check(Array.isArray(rects) && rects.every(r=>r && [r.x,r.y,r.width,r.height].every(v=>Number.isFinite(v) && v>=0 && v<=1) && r.x+r.width<=1.000001 && r.y+r.height<=1.000001),'原文关联位置无效');
+        const link = { ...previous, id: args.linkId || uid(), docId: doc.id, page, quote, rect, rects, ...(args.annotations ? { annotations } : {}), type: rect ? 'region' : quote ? 'text' : 'page' };
         if (index >= 0) links[index] = link; else links.push(link);
       }
       return task(`${args.remove ? '删除' : '更新'}“${note.title}”的原文关联及批注`, saveNote(note, { links }), !!args.linkId);
@@ -340,23 +435,27 @@ export async function prepareAssistantTool(tool, env) {
       return task(`修改《${doc.name}》第${page}页的笔迹/便利贴`, async () => {
         const latest = (await env.api('/state')).docs.find(item => item.id === doc.id && !item.deleted);
         check(latest && JSON.stringify(latest.markup?.[page] || { strokes: [], stickies: [] }) === JSON.stringify(previous), '原文标记已变化，请重新读取');
-        return request(`/docs/${doc.id}/pages/${page}/markup`, 'PUT', markup);
+        return request(`/docs/${doc.id}/pages/${page}/markup`, 'PUT', { ...markup,base:previous });
       }, true);
     }
     case 'generate_notes': {
       const doc = docBy(args.docId);
-      check(Array.isArray(args.pages) && args.pages.length > 0 && args.pages.length <= 10 && new Set(args.pages).size === args.pages.length, '每次生成1到10页，页码不能重复');
-      args.pages.forEach(page => pageOf(doc, page));
+      const pages = sourcePages(doc,args,env.current);
       const preset = args.preset || 'course'; check(Object.hasOwn(aiNotePresets, preset), '模板须为论文或课件');
       const mode = validateGenerationMode(args.mode ?? (args.outline || args.preset ? 'template' : 'adaptive'));
-      const outline = mode === 'template' ? validateAiOutline(args.outline || aiNotePresets[preset].titles) : undefined; const guidance = validateAiGuidance(args.guidance || '');
-      return task(`生成《${doc.name}》第${args.pages.join('、')}页的智能笔记`, async () => {
+      const outline = mode === 'template' ? validateAiOutline(args.outline || aiNotePresets[preset].titles) : undefined; const guidance = generationWithPreferences(validateAiGuidance(args.guidance || ''),env.preferences);
+      return task(`生成《${doc.name}》${pages.length===doc.pages?'整篇资料':'第'+pages.join('、')+'页'}的智能笔记`, async () => {
         const results = [];
-        for (const page of args.pages) {
+        const excerpt = await generationExcerpt(doc,pages);
+        for (const page of pages) {
+          const saved = env.savedPageResult?.(page);
+          if (saved) { results.push(saved); continue; }
           env.signal?.throwIfAborted(); await latestDocPage(doc, page);
           try {
-            const note = await env.api('/generate', { method: 'POST', body: JSON.stringify({ ...env.model, docId: doc.id, page, outline, mode, guidance }), signal: env.signal });
-            results.push({ page, note: noteInfo(note) });
+            const note = await env.api('/generate', { method: 'POST', body: JSON.stringify({ ...env.model, docId: doc.id, page, outline, mode, guidance, excerpt }), signal: env.signal });
+            const result = { page, note: noteInfo(note) };
+            results.push(result);
+            env.recordPage?.(page,result);
           } catch (error) { if (env.signal?.aborted) throw error; results.push({ page, error: error.message }); }
           env.progress?.(`已处理第${page}页`);
         }
@@ -367,11 +466,12 @@ export async function prepareAssistantTool(tool, env) {
       const doc = docBy(args.docId); const page = pageOf(doc, args.page);
       const preset = args.preset || 'course'; check(Object.hasOwn(aiNotePresets, preset), '模板须为论文或课件');
       const mode = validateGenerationMode(args.mode ?? (args.outline || args.preset ? 'template' : 'adaptive'));
-      const outline = mode === 'template' ? validateAiOutline(args.outline || aiNotePresets[preset].titles) : undefined; const guidance = validateAiGuidance(args.guidance || '');
+      const outline = mode === 'template' ? validateAiOutline(args.outline || aiNotePresets[preset].titles) : undefined; const guidance = generationWithPreferences(validateAiGuidance(args.guidance || ''),env.preferences);
       check(env.previews, '草稿会话尚未就绪');
       const previous = state.notes.filter(note => note.docId === doc.id && note.page === page && note.kind === 'ai' && !note.deleted).at(-1)?.ai || null;
       return task(`准备《${doc.name}》第${page}页的智能笔记对比草稿`, async () => {
-        const candidate = await env.api('/generate', { method: 'POST', body: JSON.stringify({ ...env.model, docId: doc.id, page, outline, mode, guidance, preview: true }), signal: env.signal });
+        const excerpt = await generationExcerpt(doc,[page]);
+        const candidate = await env.api('/generate', { method: 'POST', body: JSON.stringify({ ...env.model, docId: doc.id, page, outline, mode, guidance, excerpt, preview: true }), signal: env.signal });
         env.previews.set(candidate.token, { ...candidate, docId: doc.id, page, previous });
         return candidate;
       });
@@ -401,7 +501,10 @@ export async function prepareAssistantTool(tool, env) {
     }
     case 'configure_view': {
       check(env.current?.docId, '请先打开一份资料');
-      const value = fields(args, ['layout', 'zoom', 'noteWidth', 'treeOpen', 'showStickies', 'stickyPlacement']);
+      const value = fields(args, ['layout', 'zoom', 'noteWidth', 'treeOpen', 'showStickies', 'stickyPlacement','markupTool','markupColor','markupSize']);
+      if (value.markupTool !== undefined) check(['pen','highlighter','eraser','sticky','off'].includes(value.markupTool),'标记工具无效');
+      if (value.markupColor !== undefined) color(value.markupColor);
+      if (value.markupSize !== undefined) number(value.markupSize,1,10);
       if (value.layout !== undefined) check(['doc', 'split', 'note'].includes(value.layout));
       if (value.zoom !== undefined) number(value.zoom, .5, 3);
       if (value.noteWidth !== undefined) number(value.noteWidth, 220, 1200);
@@ -410,6 +513,7 @@ export async function prepareAssistantTool(tool, env) {
       return task('调整阅读界面', async () => { env.view(value); return { updated: true, ...value }; });
     }
     case 'open_feature': {
+      if ('folderId' in args) { check(args.feature==='import' || args.feature==='library'); folderTarget(state,args.folderId); }
       check(['import', 'restore', 'models', 'templates', 'trash', 'library', 'drawing', 'mindmap', 'formula', 'image', 'region', 'pen', 'highlighter', 'eraser', 'sticky', 'undo', 'redo'].includes(args.feature), '功能入口不存在');
       let doc;
       if (!['import', 'restore', 'models', 'templates', 'trash', 'library'].includes(args.feature)) { doc = docBy(args.docId); pageOf(doc, args.page); if (args.noteId) { const note = noteBy(args.noteId); check(note.docId === doc.id && note.page === args.page); } }

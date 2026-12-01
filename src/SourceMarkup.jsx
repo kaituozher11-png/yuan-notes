@@ -48,6 +48,12 @@ export default function SourceMarkup({ value, onChange, tool, color, size, showS
       if (!points.length) continue;
       context.globalCompositeOperation = stroke.tool === 'eraser' ? 'destination-out' : 'source-over';
       context.globalAlpha = stroke.tool === 'highlighter' ? .38 : 1;
+      if (stroke.rect) {
+        const { x,y,width,height } = stroke.rect;
+        context.fillStyle = stroke.color;
+        context.fillRect(x*dimensions.width,y*dimensions.height,width*dimensions.width,height*dimensions.height);
+        continue;
+      }
       context.strokeStyle = stroke.color;
       context.lineWidth = stroke.size;
       context.lineCap = 'round';

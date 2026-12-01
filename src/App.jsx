@@ -645,11 +645,13 @@ export default function App({ account, onAccount }) {
     setData((old) => ({ ...old, docs: old.docs.map((item) => item.id === targetDoc
       ? { ...item, markup: { ...(item.markup || {}), [targetPage]: next } } : item) }));
     const pending = markupSaves.current.get(key) || { chain: Promise.resolve() };
+    const base = pending.timer ? pending.base : pageMarkup;
+    pending.base = base;
     clearTimeout(pending.timer);
     const save = () => {
       pending.timer = null;
       pending.error = null;
-      pending.chain = pending.chain.catch(() => {}).then(() => api(`/docs/${targetDoc}/pages/${targetPage}/markup`, json('PUT', next))).catch((error) => { pending.error = error; notify(`原文标记保存失败：${error.message}`); });
+      pending.chain = pending.chain.catch(() => {}).then(() => api(`/docs/${targetDoc}/pages/${targetPage}/markup`, json('PUT', { ...next,base }))).catch((error) => { pending.error = error; notify(`原文标记保存失败：${error.message}`); });
     };
     pending.save = save;
     if (immediate) save();
@@ -912,10 +914,10 @@ export default function App({ account, onAccount }) {
       setBusy(false);
     }
   }
-  function openImport() {
+  function openImport(targetFolder) {
     setFiles([]);
     setImportProgress(null);
-    setImportFolderId(folderId);
+    setImportFolderId(typeof targetFolder === 'string' || targetFolder === null ? targetFolder : folderId);
     setFolderDraft('');
     setDialog('import');
   }
@@ -1002,10 +1004,13 @@ export default function App({ account, onAccount }) {
   function removeModel(item) {
     if (busy || assistantRunning) return notify('请先完成或停止当前任务，再删除模型连接');
     if (!confirm(`删除模型连接“${item.name}”？将移除本机保存的连接和加密密钥，已有资料与笔记保留。`)) return;
+    try { deleteSavedModel(item); } catch (error) { notify(error.message); }
+  }
+  function deleteSavedModel(item) {
     const remaining = models.filter(model => model.id !== item.id);
     // Persist first: a storage failure must not pretend that the connection was removed.
     try { saveModels(remaining, account); }
-    catch { return notify('删除失败：无法保存模型设置，请检查设备存储后重试'); }
+    catch { throw new Error('删除失败：无法保存模型设置，请检查设备存储后重试'); }
     removedModels.current.add(item.id);
     setModels(remaining);
     setKeys(current => { const next = { ...current }; delete next[item.id]; return next; });
@@ -1062,7 +1067,7 @@ export default function App({ account, onAccount }) {
     if (window.YuanOfflineApp && !modelOnline()) return notify('无法生成智能笔记，请联网');
     if (!activeModel || !selectedKey) return notify("请先选择并解锁模型连接");
     setBusy(true);
-    setModelTestResult({ id: activeModel.id, type: 'pending', message: '正在测试连接…' });
+    setModelTestResult({ id: activeModel.id, type: 'pending', message: `正在测试 ${activeModel.model}…` });
     try {
       await api(
         "/models/test",
@@ -1072,10 +1077,10 @@ export default function App({ account, onAccount }) {
           key: selectedKey,
         }),
       );
-      setModelTestResult({ id: activeModel.id, type: 'success', message: '连接和基本笔记格式测试成功；页面图片能力未验证' });
+      setModelTestResult({ id: activeModel.id, type: 'success', message: `${activeModel.model} 已通过连接和基本笔记格式测试。页面图片能力未验证。` });
       notify("连接和基本笔记格式测试成功");
     } catch (e) {
-      const message = `连接测试失败：${e.message}`;
+      const message = `${activeModel.model} 连接测试失败：${e.message}`;
       setModelTestResult({ id: activeModel.id, type: 'error', message });
       notify(message);
     } finally {
@@ -1191,8 +1196,36 @@ export default function App({ account, onAccount }) {
   async function assistantFeature(args) {
     const { feature, doc: targetDoc, page: targetPage } = args;
     await flushSaves();
-    if (['models', 'templates', 'trash', 'library'].includes(feature)) setScreen(feature);
-    else if (feature === 'import') { setScreen('library'); openImport(); }
+    if (feature === 'model_connection') {
+      const item = models.find(m=>m.id===args.id);
+      if (args.action!=='add' && !item) throw new Error('连接已变化，请重新查看连接列表');
+      if (args.action==='add' || args.action==='unlock' || args.action==='test' && !keys[item.id]) {
+        if (item) setModelId(item.id);
+        setScreen('models'); setAssistantOpen(false);
+        return {opened:true,requiresUserInteraction:true,retryAfterInteraction:args.action==='test',message:'请在模型连接页面完成'+(item?'解锁':'添加连接')+'，再回到助手继续任务。'};
+      }
+      if (args.action==='test') {
+        await api('/models/test',json('POST',{endpoint:item.endpoint,model:item.model,key:keys[item.id]}));
+        return {tested:true,name:item.name};
+      }
+      if (args.action==='select') setModelId(item.id);
+      if (args.action==='edit_id') {
+        const next = models.map(m=>m.id===item.id?{...m,model:args.model.trim()}:m);
+        saveModels(next, account); setModels(next); setModelTestResult(null);
+      }
+      if (args.action==='delete') deleteSavedModel(item);
+      return {updated:true,action:args.action,id:item.id,...(item.id===activeModel?.id && ['delete','edit_id'].includes(args.action) || args.action==='select' && item.id!==activeModel?.id ?
+        {requiresUserInteraction:true,message:'当前模型连接已变更。后续步骤可在助手中使用选定的连接继续。'}:{})};
+    }
+    if (feature==='browse_library' || feature==='library') {
+      setScreen('library');
+      if ('folderId' in args) setFolderId(args.folderId);
+      if ('query' in args) setQuery(args.query);
+      if ('filter' in args) setLibraryFilter(args.filter);
+      return {opened:true,folderId:'folderId' in args?args.folderId:folderId,query:args.query??query,filter:args.filter??libraryFilter};
+    }
+    if (['models','templates','trash'].includes(feature)) { setScreen(feature); return {opened:true,screen:feature}; }
+    else if (feature === 'import') { setScreen('library'); openImport(args.folderId); }
     else if (feature === 'restore') {
       if (!window.YuanOfflineApp) throw new Error('当前网页版提供备份下载；恢复备份请使用安卓离线版的恢复入口');
       setScreen('library');
@@ -2038,9 +2071,9 @@ export default function App({ account, onAccount }) {
         )}
       </div>
       {assistantStarted && <Suspense fallback={<div className="toast">正在打开智能助手…</div>}><AssistantPanel
-        open={assistantOpen} onClose={() => setAssistantOpen(false)} models={models} modelId={modelId} setModelId={setModelId}
+        open={assistantOpen} onClose={() => setAssistantOpen(false)} accountId={account?.id} models={models} modelId={modelId} setModelId={setModelId}
         model={activeModel} apiKey={selectedKey} externallyBusy={busy} onRunningChange={setAssistantRunning} flush={flushAssistantSaves} reload={reload}
-        context={{ docId, docName: doc?.name, page, noteId: note?.id, selection: selectedQuote || highlight, rect: selectedRect }}
+        context={{ docId, docName: doc?.name, pages:doc?.pages, page, noteId: note?.id, selection: selectedQuote, rects:selectedRects, rect: selectedRect }}
         unlock={async phrase => { if (!activeModel) throw new Error('请先选择模型'); const key = await openVault(activeModel.encrypted, phrase); if (removedModels.current.has(activeModel.id)) throw new Error('模型连接已删除'); setKeys(current => ({ ...current, [activeModel.id]: key })); }}
         navigate={assistantNavigate} feature={assistantFeature}
         view={changes => {
@@ -2050,6 +2083,11 @@ export default function App({ account, onAccount }) {
           if (changes.treeOpen !== undefined) setTreeOpen(changes.treeOpen);
           if (changes.showStickies !== undefined) setShowStickies(changes.showStickies);
           if (changes.stickyPlacement !== undefined) setStickyPlacement(changes.stickyPlacement);
+          if (changes.markupTool !== undefined) {
+            setMarkupOpen(changes.markupTool!=='off'); setMarkupTool(changes.markupTool==='off'?null:changes.markupTool); setRegionMode(false);
+          }
+          if (changes.markupColor !== undefined) setMarkupColors(old=>({...old,[(changes.markupTool??markupTool)==='highlighter'?'highlighter':'pen']:changes.markupColor}));
+          if (changes.markupSize !== undefined) setMarkupSize(changes.markupSize);
         }}
       /></Suspense>}
       {dialog && (
@@ -2392,7 +2430,7 @@ export default function App({ account, onAccount }) {
         </div>
       )}
       {toast && (
-        <div className="toast" role="status">
+        <div className="toast" role="status" style={{pointerEvents:'none'}}>
           {toast}
         </div>
       )}

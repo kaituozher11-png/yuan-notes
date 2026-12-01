@@ -9,7 +9,7 @@ import { mapExportBounds, normalizeMap } from './mindMapModel';
 import { MapElements } from './MindMapSvg';
 import { imageWidth } from './imageLayout';
 import { freeNoteBlocks } from './richDocument';
-import katex from 'katex';
+import { renderNoteFormula } from './noteFormula';
 import { aiNoteSections } from './aiNoteOutline';
 
 const Markdown = ({ children }) => <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm]} rehypePlugins={[rehypeKatex]}>{String(children || '')}</ReactMarkdown>;
@@ -32,7 +32,7 @@ function RichPrintNode({ node }) {
   if (node.type === 'listItem') return <li>{children}</li>;
   if (node.type === 'hardBreak') return <br/>;
   if (node.type === 'formulaInline') {
-    try { return <span className="rich-print-formula" dangerouslySetInnerHTML={{ __html: katex.renderToString(node.attrs?.latex || '', { displayMode: false, trust: false, output: 'mathml' }) }}/>; }
+    try { return <span className="rich-print-formula" dangerouslySetInnerHTML={{ __html: renderNoteFormula(node.attrs?.latex || '', { output: 'mathml' }).html }}/>; }
     catch { return <span>{node.attrs?.latex || '公式'}</span>; }
   }
   if (node.type === 'noteImage') {

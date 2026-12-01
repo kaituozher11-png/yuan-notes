@@ -163,3 +163,10 @@ export function normalizeAiAnswer(ai, outline) {
   }
   return { sections: titles.map((title, index) => ({ title, content: withoutRepeatedTitle(ai.sections[index].content, title) })) };
 }
+// A selection supplies exactly the excerpt the reader chose for generation.
+export function sourceExcerpt(value) {
+  if (value === undefined) return null;
+  if (typeof value?.text === 'string' && value.text.trim() && value.text.length <= 100000) return {text:value.text};
+  if (typeof value?.image === 'string' && value.image.length <= 6000000 && /^data:image\/jpeg;base64,[a-z\d+/=]+$/i.test(value.image)) return {text:'用户框选的原文区域',image:value.image};
+  throw new Error('原文选区无效，请重新选择');
+}

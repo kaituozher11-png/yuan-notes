@@ -1,8 +1,10 @@
 import { pageText, pageImage } from './documents.js';
 import net from 'node:net';
 import { modelDispatcher, publicModelDispatcher } from './model-network.js';
-import { generateOrganizedNote, validateGenerationMode, validateAiGuidance, validateAiOutline } from '../src/aiNoteOutline.js';
+import { generateOrganizedNote, validateGenerationMode, validateAiGuidance, validateAiOutline, sourceExcerpt } from '../src/aiNoteOutline.js';
 import { requestAssistantTurn } from '../src/assistantProtocol.js';
+import { explainStickyBatch } from '../src/stickyExplanations.js';
+import { readVisualContent } from '../src/visualReading.js';
 import { requestNoteJson } from '../src/aiNoteRequest.js';
 import { modelServiceError, withModelRetry } from '../src/modelRetry.js';
 
@@ -46,6 +48,12 @@ export async function callAssistant(input) {
   return requestAssistantTurn(input, options => requestChat({ ...input, ...options, assistant: true, maxTokens: 6000 }));
 }
 
+export function explainStickies(input) {
+  const read = input.visual ? readVisualContent : explainStickyBatch;
+  return read(input, messages => requestChat({endpoint:input.endpoint,key:input.key,
+    model:input.model,messages,maxTokens:null,signal:input.signal}));
+}
+
 export async function callModel({ endpoint, key, model, page, text, image, outline, mode = 'template', guidance = '', signal, test = false }) {
   const content = test ? '请返回最小笔记 JSON。' : [{ type: 'text', text: `第 ${page} 页提取文字：\n${text || '无可提取文字，请依据页面图片，并标注需核对。'}` }, ...(image ? [{ type: 'image_url', image_url: { url: image } }] : [])];
   const request = instruction => requestNoteJson({
@@ -60,12 +68,13 @@ export async function callModel({ endpoint, key, model, page, text, image, outli
   return generateOrganizedNote({ page, outline, guidance, mode, signal, request });
 }
 
-export async function generatePage({ docId, page, endpoint, key, model, vision, outline, mode = 'template', guidance = '', signal }) {
+export async function generatePage({ docId, page, endpoint, key, model, vision, outline, mode = 'template', guidance = '', signal, excerpt }) {
   validateGenerationMode(mode);
   if (mode === 'template' && outline !== undefined) validateAiOutline(outline);
   validateAiGuidance(guidance);
-  const text = await pageText(docId, page);
-  const image = vision ? await pageImage(docId, page) : null;
+  const selected = sourceExcerpt(excerpt);
+  const text = selected ? selected.text : await pageText(docId, page);
+  const image = selected ? selected.image : vision ? await pageImage(docId, page) : null;
   if (!text && !image) throw new Error('此页没有可提取文字，请使用支持图片的模型');
   return callModel({ endpoint, key, model, page, text, image, outline, mode, guidance, signal });
 }

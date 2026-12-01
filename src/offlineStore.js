@@ -1,10 +1,11 @@
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
-import { callOfflineAssistant, callOfflineModel, generateOfflinePage, readOfflineText } from './offlineModel';
+import { callOfflineAssistant, callOfflineModel, generateOfflinePage, readOfflineText, explainOfflineStickies } from './offlineModel';
 import { pdfDocumentOptions } from './pdfAssets';
 import { createFolder, folderName, folderTarget } from './libraryFolders';
 import { appendGeneratedNote } from './aiNoteVersions.js';
+import { appendMarkup, mergeMarkup, validateMarkup } from '../server/markup.js';
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
@@ -158,13 +159,15 @@ export async function offlineApi(path, options = {}) {
     return { url: await imageAsDataUrl(image) };
   }
   match = path.match(/^\/docs\/([^/]+)\/pages\/(\d+)\/markup$/);
-  if (match && method === 'PUT') return change((current) => {
+  if (match && ['PUT','PATCH'].includes(method)) return change((current) => {
     const doc = currentDoc(current, match[1]);
     if (!doc || Number(match[2]) < 1 || Number(match[2]) > doc.pages) throw new Error('原文页不存在');
     doc.markup ||= {};
-    doc.markup[match[2]] = body(options);
+    const input = body(options), previous = doc.markup[match[2]];
+    const addition = method === 'PATCH' ? appendMarkup(previous,input) : null;
+    doc.markup[match[2]] = addition?.markup ?? (input.base ? mergeMarkup(previous,input.base,input) : validateMarkup(input));
     doc.updatedAt = new Date().toISOString();
-    return doc.markup[match[2]];
+    return addition ? { added:addition.added } : doc.markup[match[2]];
   });
   match = path.match(/^\/docs\/([^/]+)$/);
   if (match && method === 'PATCH') return change((current) => {
@@ -229,6 +232,7 @@ export async function offlineApi(path, options = {}) {
   });
   if (path === '/models/test' && method === 'POST') return callOfflineModel({ ...body(options), test: true });
   if (path === '/assistant/turn' && method === 'POST') return callOfflineAssistant({ ...body(options), signal: options.signal });
+  if (['/assistant/explain','/assistant/visual'].includes(path) && method === 'POST') return explainOfflineStickies({ ...body(options), visual:path.endsWith('/visual'), signal: options.signal });
   const textPage = path.match(/^\/docs\/([^/]+)\/pages\/(\d+)\/text$/);
   if (textPage && method === 'GET') {
     const doc = currentDoc(await state(), textPage[1]);

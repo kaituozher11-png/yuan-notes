@@ -1,16 +1,22 @@
 # 源笔记 · Yuan Notes
 
-**把课件、论文、原文批注和学习笔记放在一起。** 源笔记是一款公开源码的学习笔记应用，面向学生、论文阅读者和自学者，支持 Windows 电脑、Android 手机和平板，以及自行运行的网页版。
+读到论文里的一条公式，你可以在旁边写下推导、圈出不懂的变量，把笔记连回原文。期末复习时，点笔记就能跳回当时读到的那一页。
 
-你可以导入资料，边读原文边记笔记，在同一个编辑区编写文字、公式和图片，再用手写、思维导图、画笔和便利贴整理理解。需要智能整理时，可接入自己的大模型 API，让模型按页生成笔记，或用一句指令让智能助手操作资料和笔记。
+源笔记是一款面向学生和研究者的本地学习笔记应用。电脑上可导入 PDF、Word 和 PPT，Android 手机和平板可直接导入 PDF。离线就能阅读、手写和批注。接入自己的模型 API 后，还可以请助手按页整理资料。
 
-**阅读和手动记笔记不需要模型账号。智能生成与智能助手需要联网，并由你自行配置 API。**
+**[下载 Windows 版](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-01/YuanNotes-Windows-Setup-0.3.13.exe) · [下载 Android APK](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-01/YuanNotes-Android-offline-0.4.12.apk) · [安装教程](docs/使用指南.md) · [运行网页版](#从源码运行网页版)**
 
-[下载安装](#下载与安装) · [第一次使用](#第一次使用) · [全部功能](#功能介绍) · [图文教程](docs/使用指南.md) · [常见问题](docs/常见问题与注意事项.md) · [源代码运行](#从源码运行网页版)
+![左侧阅读原文，右侧打开对应页的智能笔记](docs/项目介绍/images/02-原文与智能笔记.png)
 
-![原文和笔记同屏查看](docs/项目介绍/images/02-原文与智能笔记.png)
+| 你正在做什么 | 可以这样用 |
+| --- | --- |
+| **读论文** | 框选一条公式，把推导和疑问写进关联笔记。下次点这条笔记，就能回到公式的位置。 |
+| **整理课件** | 批量导入一门课的课件，收进同一个文件夹。让 AI 按每页实际内容拟标题，再把自己的手写图和例题补进去。 |
+| **准备考试** | 把易混概念放进思维导图，在连线上写出它们的关系。导出 PNG，或把整份笔记导出成 HTML 发给同学。 |
 
-> 当前提供的是预览/测试版本：Windows **0.3.6**，Android **0.4.6-offline**。**尚无官方公共网页版网址、iOS 安装包或应用商店版本。** GitHub 页面用于介绍项目、下载软件和获取源码；下载页中的 “Source code” 压缩包不是安装包。
+**试试智能助手**　打开一篇论文，输入「把第 5 页翻译成中文，写进该页笔记」。你可以逐步查看它读了哪一页、写入了哪条笔记。在「学习记录」里还可以保存「每个公式后解释变量」这样的偏好，供以后的任务参考。[助手指令与示例](docs/智能助手使用指南.md)
+
+当前下载为 Windows **0.3.13** 和 Android **0.4.12-offline** 预览版。网页版支持自行部署，AI 生成与助手需要联网，调用费用由所选模型服务商收取。[版本说明](https://github.com/kaituozher11-png/yuan-notes/releases/tag/preview-2026-12-01) · [全部功能](#功能介绍) · [常见问题](docs/常见问题与注意事项.md)
 
 ## 下载与安装
 
@@ -18,16 +24,16 @@
 
 | 使用设备 | 下载或运行入口 | 支持导入 | 使用条件 |
 | --- | --- | --- | --- |
-| Windows 10/11 x64 电脑 | [下载安装包 .exe](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-11-29-model-retry/YuanNotes-Windows-Setup-0.3.6.exe) | PDF、Word/DOCX、PPT/PPTX；单文件不超过 100 MB | 另装 Poppler；Word/PPT 还需转换工具，见下文 |
-| Android 8.0 及以上手机、平板 | [下载离线测试 APK](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-11-29-model-retry/YuanNotes-Android-offline-0.4.6.apk) | PDF；单文件不超过 100 MB | 本地阅读和编辑无需连接电脑或同一 Wi-Fi |
+| Windows 10/11 x64 电脑 | [下载安装包 .exe](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-01/YuanNotes-Windows-Setup-0.3.13.exe) | PDF、Word/DOCX、PPT/PPTX；单文件不超过 100 MB | 另装 Poppler；Word/PPT 还需转换工具，见下文 |
+| Android 8.0 及以上手机、平板 | [下载离线测试 APK](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-01/YuanNotes-Android-offline-0.4.12.apk) | PDF；单文件不超过 100 MB | 本地阅读和编辑无需连接电脑或同一 Wi-Fi |
 | 本机网页版 | [按源码运行步骤启动](#从源码运行网页版) | 与桌面服务相同 | Node.js 24+；浏览器打开本机地址，服务需保持运行 |
 | 自行部署的多用户网页版 | [部署说明](docs/网页版部署说明.md) | 由服务器提供文档转换 | 需要自行配置服务器和 HTTPS，当前没有官方托管服务 |
 
-[完整发布页](https://github.com/kaituozher11-png/yuan-notes/releases/tag/preview-2026-11-29-model-retry)包含 Windows 安装包、Android APK 和 SHA256 校验文件。[全部历史版本](https://github.com/kaituozher11-png/yuan-notes/releases)可用于查看更新记录。macOS、Linux 和 iOS 暂未提供安装包。
+[完整发布页](https://github.com/kaituozher11-png/yuan-notes/releases/tag/preview-2026-12-01)包含 Windows 安装包、Android APK 和 SHA256 校验文件。[全部历史版本](https://github.com/kaituozher11-png/yuan-notes/releases)可用于查看更新记录。macOS、Linux 和 iOS 暂未提供安装包。
 
 ### Windows 安装
 
-1. 下载 `YuanNotes-Windows-Setup-0.3.6.exe`，运行安装程序并选择安装位置。安装后从开始菜单打开“源笔记”。普通用户使用安装包不需要先装 Node.js。
+1. 下载 `YuanNotes-Windows-Setup-0.3.13.exe`，运行安装程序并选择安装位置。安装后从开始菜单打开“源笔记”。普通用户使用安装包不需要先装 Node.js。
 2. 安装 [Poppler for Windows](https://github.com/oschwartz10612/poppler-windows/releases)，把含 `pdfinfo.exe`、`pdftotext.exe`、`pdftoppm.exe` 的文件夹加入用户 `Path`，再重新打开源笔记。这是第三方维护的 Windows 发行版；本项目没有内置这些工具。
 3. 导入 Word/PPT 时，再安装 [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/)，确保 `soffice.com` 可用。Windows 的 Word 文档还会优先尝试使用已安装的 Microsoft Word；PDF 不需要安装 Office。
 4. 先导入一份小 PDF 检查翻页、图片和保存；复杂 Word、MathType 公式或课件建议先自行导出 PDF，检查无误后导入。
@@ -36,7 +42,7 @@
 
 ### Android 安装
 
-1. 下载 `YuanNotes-Android-offline-0.4.6.apk`，在手机或平板的文件管理器中点击安装。系统询问时，为本次使用的浏览器或文件管理器允许安装此来源的应用。
+1. 下载 `YuanNotes-Android-offline-0.4.12.apk`，在手机或平板的文件管理器中点击安装。系统询问时，为本次使用的浏览器或文件管理器允许安装此来源的应用。
 2. 打开源笔记即可导入 PDF 和记笔记，不需要连接电脑、输入电脑地址或加入特定 Wi-Fi。Word/PPT 请先转换为 PDF。
 3. 从本项目旧测试版升级时，**先备份，再覆盖安装**。当前 APK 沿用测试签名；若提示无法安装，先核对设备版本和已有应用来源，切勿为尝试安装而直接卸载含有重要资料的旧版。
 
@@ -121,7 +127,9 @@ APK 是测试构建，尚未在所有厂商设备和实体平板上验证。Andr
 
 ### 智能助手 Agent
 
-输入目标，让助手逐步查找、读取和调用软件功能；当前提供 33 项具名操作，涵盖资料与文件夹、笔记与混合内容、生成与模板、原文批注和标记、便利贴、导图、阅读布局、复制、导出及备份。
+输入目标，让助手逐步查找、读取和调用软件功能；可组合使用软件工具，也能查看并操作当前编辑器的控件，涵盖资料与文件夹、笔记与混合内容、生成与模板、原文批注和标记、便利贴、导图、阅读布局、复制、导出及备份。
+
+助手会从已执行的任务中积累做法，在下次处理相似资料时参考。点“学习记录”可以管理经验和长期偏好，也可以输入“记住：每个公式后解释符号”。
 
 例如：
 
@@ -133,11 +141,11 @@ APK 是测试构建，尚未在所有厂商设备和实体平板上验证。Andr
 
 新建导图可只提供节点与关系，坐标由软件排版。回复格式错误会尝试结构化工具调用，继续任务带上失败原因，已成功写入不重复提交。
 
-助手会显示执行记录，可停止；格式错误可自动尝试修复，失败后可在当前会话“继续任务”。修改已有内容等操作会要求确认，发现笔记已变化时阻止旧内容写入。需要选择文件、输入密钥或点击下载时，会交给用户完成。**打开某个工具入口不代表已自动完成该操作，也不能保证任意模型都能正确理解所有指令。**
+助手会显示执行记录，可停止；格式错误可自动尝试修复，失败后可在当前会话“继续任务”。在人工审批模式下，修改已有内容等操作会要求确认，发现笔记已变化时阻止旧内容写入。需要选择文件、输入密钥或点击下载时，会交给用户完成。**打开某个工具入口不代表已自动完成该操作，也不能保证任意模型都能正确理解所有指令。**
 
 助手未明确要求模板时采用按内容组织；制作导图先读取指定范围，按知识逻辑梳理短语和分支，新图自动应用紧凑布局及分支配色。已有图可点击“紧凑美化”，可撤销；不会自动重写旧笔记。
 
-每轮最多执行 12 步，助手一次生成最多 10 页；长任务需要分批继续。对话断点和撤销历史不会跨应用重启保存。详见[智能助手使用指南](docs/智能助手使用指南.md)。
+助手默认处理整篇资料，也可指定某页或选区。输入“用荧光笔画出本文所有公式”会逐页定位并保存标记。助手也能给文字画线、擦除笔迹，以及创建、移动、隐藏和删除便利贴。一次工具调用可跨页标记或生成笔记。对话断点和撤销历史不会跨应用重启保存。详见[智能助手使用指南](docs/智能助手使用指南.md)。
 
 ![智能助手，使用模拟模型的测试截图](docs/images/智能助手-电脑.png)
 
@@ -199,9 +207,9 @@ npm run build   # 生产网页构建
 - 文档转换无法保证复杂 Word、MathType 公式、编号或特殊字体完全复现；高保真需求建议先在原软件导出 PDF。
 - 无通用 OCR；无原件 Word/PPT 编辑、自动云同步、实时协作、竞品导图原生格式兼容。
 - Windows 安装包未在所有全新系统环境验收；手机/平板界面经过浏览器尺寸和触摸事件检查，不能替代实体设备测试。
-- 当前功能版本有 **104 项自动测试通过**，完成浏览器、离线存储、备份恢复及打包 Windows 检查；AI 链路使用模拟服务验证，未据此承诺所有真实服务商表现一致。
+- 本次发布通过 **148 项自动测试**。模型订阅额度与预扣费错误使用模拟服务验证。
 
-详细检查范围见[本次验收记录](docs/自适应笔记与紧凑导图验收_2026-11-28.md)。遇到问题可先看[常见问题与注意事项](docs/常见问题与注意事项.md)。
+本次打包检查见[版本说明](docs/预览版说明.md)。遇到问题可先看[常见问题与注意事项](docs/常见问题与注意事项.md)。
 
 ## 文档与反馈
 
@@ -218,4 +226,4 @@ npm run build   # 生产网页构建
 
 在 [GitHub Issues](https://github.com/kaituozher11-png/yuan-notes/issues) 提交问题或建议。请说明设备/系统、应用版本、文件类型、操作步骤、预期结果和实际情况，并附不含敏感信息的截图；可复现样例更有助于定位。不要公开 API 密钥、保护口令、登录密码或他人资料。
 
-本页对应 Windows 0.3.6 / Android 0.4.6-offline；旧截图和归档材料的外观可能与当前版本不同，功能和安装说明以本页及当前 Markdown 指南为准。
+本页对应 Windows 0.3.13 / Android 0.4.12-offline；旧截图和归档材料的外观可能与当前版本不同，功能和安装说明以本页及当前 Markdown 指南为准。

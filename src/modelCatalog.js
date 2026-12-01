@@ -9,6 +9,10 @@ export const modelProviders = [
     ],
   },
   {
+    name: 'SudoCode', endpoint: 'https://api.sudocode.chat/v1',
+    models: [{ id: 'gpt-6-sol' }, { id: 'deepseek-v4-1-flash' }],
+  },
+  {
     name: 'DeepSeek', endpoint: 'https://api.deepseek.com/v1',
     models: [
       { id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }, { id: 'deepseek-flash' },
