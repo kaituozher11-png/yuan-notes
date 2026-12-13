@@ -13,6 +13,44 @@ function stableKey(value) {
     ? Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])) : item);
 }
 
+function matchesStep(tool, step, current) {
+  if (tool.name !== step.tool) return false;
+  const expected = step.args || {};
+  const actual = tool.args;
+  if (tool.name !== 'mark_source' || actual.target !== 'text' || !actual.quote?.trim?.())
+    return containsArgs(actual, expected);
+  const {page, pages, scope, ...target} = expected;
+  const actualDoc = actual.docId ?? current?.docId;
+  if (!containsArgs({...actual, docId:actualDoc}, target)) return false;
+  const effectiveScope = actual.scope ?? (actualDoc === current?.docId ? current?.scope : 'document') ?? 'document';
+  if (scope === 'selection' && effectiveScope !== 'selection') return false;
+  const requested = actual.pages ?? (actual.page !== undefined ? [actual.page] : null);
+  const allowed = pages ?? (page !== undefined ? [page] : null);
+  if (allowed) return Array.isArray(allowed) && Array.isArray(requested) && requested.length > 0 &&
+    requested.every(p => allowed.includes(p));
+  if (scope === 'page') return actualDoc === current?.docId &&
+    (requested ? Array.isArray(requested) && requested.every(p => p === current.page) : effectiveScope === 'page');
+  return !scope || scope === 'document' || scope === effectiveScope;
+}
+
+const inspectionTools = ['read_visual', 'inspect_controls', 'search', 'read_page', 'read_pages', 'read_note', 'read_markup', 'locate_source'];
+const writeTarget = ({ name, args }) => stableKey({ name, target: Object.fromEntries(
+  ['docId', 'noteId', 'folderId', 'templateId', 'blockId', 'page', 'pages', 'scope', 'action', 'feature']
+    .filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]])
+) });
+
+function pagesWithEvidence(observations, docId) {
+  const read = new Set();
+  for (const { tool, ok, result } of observations) {
+    if (result?.document?.id !== docId) continue;
+    if (tool === 'read_pages') {
+      for (const page of result.pages) if (!page.error && !page.truncated && page.text?.trim()) read.add(page.page);
+    } else if (ok && tool === 'read_page' && result.text?.trim()) read.add(result.page);
+    else if (ok && tool === 'read_visual' && result.rect?.width === 1 && result.rect.height === 1) read.add(result.page);
+  }
+  return read;
+}
+
 function decisionHistory(history,goal,observations) {
   history=history.map(entry=>entry.content.length<=38000 ? entry : {
     role:entry.role,content:'先前操作参数过长，已省略正文。请使用回执中的编号重新读取对象。'
@@ -39,8 +77,9 @@ export async function runAssistantTask({ history, context, ask, env, confirm, em
   const writes = new Set(state?.writes || []);
   const observations = [...(state?.observations || [])];
   const completedPages = structuredClone(state?.completedPages || {});
+  const unfinishedWrites = new Map(state?.unfinishedWrites || []);
   const goal = state?.goal || history.filter(message => message.role === 'user').at(-1)?.content || '';
-  const direct = env.openPdf && !env.usePlanner && !env.hasAttachments && localSourceCommand(goal,env.current);
+  const direct = env.openPdf && !env.hasAttachments && localSourceCommand(goal,env.current);
   let remaining = state?.remaining || [];
   let waiting = state?.waiting, retryTool = state?.retryTool;
   if (waiting?.question && !answer?.trim()) return {reply:waiting.question,observations,paused:true,needsAnswer:true};
@@ -53,7 +92,7 @@ export async function runAssistantTask({ history, context, ask, env, confirm, em
   let fruitlessSteps=0;
   let failures = 0;
   let retryGuidance = state?.retryGuidance || '';
-  const checkpoint = () => onCheckpoint?.(structuredClone({ goal, transcript, writes: [...writes], observations, retryGuidance, completedPages,remaining,waiting,retryTool }));
+  const checkpoint = () => onCheckpoint?.(structuredClone({ goal, transcript, writes: [...writes], observations, retryGuidance, completedPages,remaining,waiting,retryTool,unfinishedWrites:[...unfinishedWrites] }));
   for (let step = 0; step <= limit; step++) {
     env.signal?.throwIfAborted();
     await env.beforeStep?.();
@@ -75,21 +114,28 @@ export async function runAssistantTask({ history, context, ask, env, confirm, em
       throw error;
     }
     env.signal?.throwIfAborted();
-    if (!turn.tool && remaining.length) {
-      if (++premature>2) throw new Error('计划仍有未完成的操作：'+remaining.map(s=>s.goal).join('、')+'。可点击继续任务。');
-      retryGuidance='请执行剩余计划，若缺少必要信息请用ask_user提问';
+    if (!turn.tool && !direct && (remaining.length || unfinishedWrites.size)) {
+      const pending = [...remaining.map(item => item.goal), ...unfinishedWrites.values()].slice(0, 8).join('、');
+      retryGuidance = `尚未完成：${pending}。核对工具回执并修正失败步骤；缺少必要信息时用ask_user询问`;
+      checkpoint();
+      if (++premature>2) throw new Error(`仍有未完成的操作：${pending}。可点击继续任务。`);
       continue;
     }
-    if (turn.reply.trim()) emit({ type: 'assistant', text: turn.reply });
-    if (!turn.tool) return { reply: turn.reply, observations };
+    if (!turn.tool) {
+      if (turn.reply.trim()) emit({ type: 'assistant', text: turn.reply });
+      return { reply: turn.reply, observations };
+    }
     if (step === limit) throw new Error('本轮操作达到步数上限，可点击“继续任务”接着执行');
     const tool = turn.tool;
     transcript.push({ role: 'assistant', content: JSON.stringify(turn) });
     const eventId = crypto.randomUUID();
     let result;
+    let unplannedWrite = false;
+    let writeLabel;
+    const writeKey = writeTarget(tool);
     try {
       const createsMap = ['create_note', 'append_content'].includes(tool.name) && tool.args.parts?.some(part => part?.type === 'mindmap') || tool.name === 'update_block' && tool.args.block?.type === 'mindmap';
-      const deliverable=remaining.find(s=>s.tool===tool.name && containsArgs(tool.args,s.args || {}));
+      const deliverable=remaining.find(s=>matchesStep(tool,s,env.current));
       const sourceGoal=deliverable?.goal ?? goal;
       const wholeMap=/全篇|全文|每一?页|所有页面|全部页面|整份|整篇|整个(?:课件|文档|论文|PPT)|覆盖.*全/i.test(sourceGoal) ||
           env.current?.scope==='document' && !/选区|选中|这段|这部分|当前页|这一?页|本页|第.+?[页章节]|部分|章节|摘要|基于笔记|这个节点/.test(sourceGoal) && /资料|论文|课件|文档|全文/.test(sourceGoal);
@@ -99,16 +145,10 @@ export async function runAssistantTask({ history, context, ask, env, confirm, em
         const docId = tool.args.docId || library.notes.find(note => note.id === tool.args.noteId)?.docId;
         const doc = library.docs.find(doc => doc.id === docId && !doc.deleted);
         if (doc) {
-          const read = new Set();
-          for (const entry of observations.filter(entry => entry.ok)) {
-            const value = entry.result;
-            if (entry.tool === 'read_page' && value.document?.id === docId) read.add(value.page);
-            if (entry.tool === 'read_visual' && value.document?.id===docId && value.rect?.width===1 && value.rect.height===1) read.add(value.page);
-            if (entry.tool === 'read_pages' && value.document?.id === docId) for (const page of value.pages || []) if (!page.error && !page.truncated) read.add(page.page);
-          }
+          const read = pagesWithEvidence(observations, docId);
           const requested = readingRange==='document' ? Array.from({length:doc.pages},(_,i)=>i+1) : readingRange;
           const missing = requested.filter(page => !read.has(page));
-          if (missing.length) throw new Error(`全篇导图尚未覆盖全部原文，暂未写入。请先用read_pages或read_page读取资料${docId}的这些页：${missing.slice(0, 100).join('、')}${missing.length > 100 ? '等' : ''}，再创建思维导图。`);
+          if (missing.length) throw new Error(`全篇导图尚未覆盖全部原文，暂未写入。请先读取资料${docId}的这些页：${missing.slice(0, 100).join('、')}${missing.length > 100 ? '等' : ''}。无可提取文字的页面请用read_visual读取整页，再创建思维导图。`);
         }
       }
       const taskKey = stableKey(tool);
@@ -119,9 +159,10 @@ export async function runAssistantTask({ history, context, ask, env, confirm, em
         checkpoint();
       };
       const planned = remaining.filter(item=>item.tool===tool.name);
-      if (planned.length && !planned.some(item=>containsArgs(tool.args,item.args||{})) &&
+      if (planned.length && !deliverable &&
           !['read_pages','read_page','read_note','search','inspect_controls','locate_source','read_markup'].includes(tool.name)) {
-        throw new Error('目标参数与计划不符，请核对资料、页码和操作对象后再执行');
+        const expected = planned.map(item=>item.args || {});
+        throw new Error('目标参数与计划不符。请按原计划调用 '+tool.name+'，核对目标参数：'+JSON.stringify(expected).slice(0,1000));
       }
       const task = await prepareAssistantTool(tool, stepEnv);
       env.signal?.throwIfAborted();
@@ -129,10 +170,12 @@ export async function runAssistantTask({ history, context, ask, env, confirm, em
         ? { ...tool, args: { ...tool.args, parts: tool.args.parts.map(part => part.type === 'mindmap' && Array.isArray(part.nodes)
           ? { ...part, nodes: part.nodes.map(({ x, y, ...node }) => ({ shape: 'rectangle', ...node })) } : part) } } : tool;
       const signature = stableKey(signatureTool);
-      const readOnly = ['read_visual','inspect_controls','browse_library','plan_task','ask_user','search', 'read_page', 'read_pages', 'read_note', 'read_markup', 'locate_source', 'open_document', 'open_feature', 'export_notes', 'export_mindmap', 'backup', 'configure_view', 'copy_text'].includes(tool.name) || tool.name==='model_connection' && tool.args.action==='list';
+      const readOnly = [...inspectionTools, 'browse_library','plan_task','ask_user','open_document', 'open_feature', 'export_notes', 'export_mindmap', 'backup', 'configure_view', 'copy_text'].includes(tool.name) || tool.name==='model_connection' && tool.args.action==='list';
       const deduplicate = !readOnly && tool.name!=='use_control';
       if (deduplicate && writes.has(signature)) throw new Error('相同操作已执行成功，本次不重复执行');
       const editsHistory = tool.name === 'open_feature' && ['undo', 'redo'].includes(tool.args.feature);
+      unplannedWrite = env.usePlanner && !direct && !remaining.length && (!readOnly || editsHistory);
+      writeLabel = task.label;
       await env.beforeStep?.();
       env.signal?.throwIfAborted();
       if ((task.confirm || !readOnly || editsHistory) && getPermission?.() !== 'full') {
@@ -159,7 +202,7 @@ export async function runAssistantTask({ history, context, ask, env, confirm, em
         if(count>2) throw new Error('重复操作没有产生新结果，请换用能完成目标的工具，或用ask_user询问缺少的信息');
       } else fruitlessSteps=0;
       if(tool.name==='plan_task') {
-        if (!remaining.every(old=>value.steps.some(next=>{
+        const missing=remaining.filter(old=>!value.steps.some(next=>{
           if (next.goal!==old.goal || old.readPages && !containsArgs(next.readPages,old.readPages)) return false;
           if (next.tool===old.tool) return containsArgs(next.args||{},old.args||{});
           // A failed approach may be replaced while preserving its deliverable
@@ -168,8 +211,12 @@ export async function runAssistantTask({ history, context, ask, env, confirm, em
           const identity=['docId','noteId','page','pages','blockId'].filter(key=>key in (old.args||{}));
           return attempted && !['search','inspect_controls','locate_source','open_feature'].includes(next.tool) &&
             identity.every(key=>containsArgs(next.args?.[key],old.args[key]));
-        }))) throw new Error('计划漏掉了尚未完成的目标，请保留这些步骤：'+remaining.map(s=>s.goal).join('、'));
-        remaining=value.steps;
+        }));
+        if (missing.length) throw new Error('计划漏掉了尚未完成的目标：'+missing.map(s=>s.goal).join('、')+'。原计划仍有效，请直接执行 remainingSteps 中的下一项。');
+        remaining=value.steps.map(next=>{
+          const old=remaining.find(s=>s.pendingPages && s.tool===next.tool && s.goal===next.goal && containsArgs(next.args||{},s.args||{}));
+          return old ? {...next,pendingPages:old.pendingPages} : next;
+        });
       }
       if(tool.name==='ask_user') {
         waiting={question:value.question};
@@ -181,24 +228,50 @@ export async function runAssistantTask({ history, context, ask, env, confirm, em
         return {reply:value.question,observations,paused:true,needsAnswer:true};
       }
       const errors = value?.failed ?? (Array.isArray(value) ? value.filter(item=>item?.error) : []);
-      if (deduplicate && !errors.length && !value?.requiresUserInteraction) writes.add(signature);
+      const noSourceMatch = ['mark_source', 'annotate_source'].includes(tool.name) && value.matched === 0;
+      const incomplete = ['mark_source', 'annotate_source'].includes(tool.name) && value.unreadable?.length > 0;
+      const outcomeError = errors[0]?.error || (incomplete ? `第 ${value.unreadable.slice(0, 20).join('、')} 页没有可定位的文字，尚未完成这些页。` : noSourceMatch ? '未找到可定位的目标，未写入。请核对资料、页码与原句，或请用户框选。' : '');
+      if (deduplicate && !outcomeError && !value?.requiresUserInteraction) writes.add(signature);
       // Finish reconciliation even if the user stopped while a save was in progress.
-      try { await refresh(); } catch { emit({ type: 'status', text: '操作已保存，但界面刷新失败；请稍后刷新查看，勿重复提交。' }); }
+      if (!inspectionTools.includes(tool.name) && tool.name !== 'plan_task') {
+        try { await refresh(); } catch { emit({ type: 'status', text: '界面刷新失败，请稍后刷新查看工具结果。' }); }
+      }
       let status = 'done';
-      if (errors.length) {
+      if (outcomeError) {
         const succeeded = value.savedPages || value.added || value.changed?.length || value.matches?.length || Array.isArray(value) && value.length>errors.length;
         status = succeeded ? 'partial' : 'error';
       }
-      result = { ok: status === 'done', result: value, ...(status === 'done' ? {} : {error:errors[0].error}) };
-      const fulfilled = remaining.findIndex(item=>item.tool===tool.name && containsArgs(tool.args,item.args || {}));
-      if (fulfilled>=0 && result.ok && !value?.retryAfterInteraction) {
-        remaining=remaining.filter((_,index)=>index!==fulfilled);
+      result = { ok: status === 'done' && !value?.requiresUserInteraction, result: value, ...(outcomeError ? {error:outcomeError} : {}) };
+      if (result.ok) unfinishedWrites.delete(writeKey);
+      else if (unplannedWrite && outcomeError) unfinishedWrites.set(writeKey, writeLabel);
+      const fulfilled = remaining.indexOf(deliverable);
+      let pendingPages = [];
+      if (result.ok && tool.name==='mark_source' && tool.args.target==='text' && Array.isArray(deliverable?.args?.pages)) {
+        const processed = tool.args.pages ?? [tool.args.page];
+        pendingPages = (deliverable.pendingPages ?? deliverable.args.pages).filter(page=>!processed.includes(page));
+      }
+      const readTool = ['read_page', 'read_pages', 'read_visual'].includes(tool.name);
+      const readDoc = readTool ? value.document?.id : undefined;
+      const evidenced = readDoc ? pagesWithEvidence([...observations, { tool: tool.name, ...result }], readDoc) : null;
+      const nextRemaining = remaining.filter((item,index) => {
+        if (index===fulfilled && pendingPages.length) return true;
+        if (['read_page', 'read_pages'].includes(item.tool) && item.args?.docId) {
+          const pages = item.tool === 'read_page' ? [item.args.page] : item.args.pages;
+          if (pages?.length && pages.every(Number.isInteger)) return item.args.docId !== readDoc || !pages.every(page=>evidenced.has(page));
+        }
+        return index !== fulfilled || (!result.ok && !(tool.name === 'open_feature' && value?.opened)) || value?.retryAfterInteraction;
+      });
+      if (nextRemaining.length !== remaining.length) {
+        remaining=nextRemaining;
         premature=0;
         repeatedReads.clear();
         fruitlessSteps=0;
+      } else if (pendingPages.length) {
+        remaining=remaining.map(item=>item===deliverable ? {...item,pendingPages} : item);
       }
-      emit({ id: eventId, type: 'action', text: task.label, status, detail: env.publicData ? env.publicData(value) : value });
-      failures = 0;
+      const detail = outcomeError ? { error: outcomeError, ...value } : value;
+      emit({ id: eventId, type: 'action', text: task.label, status, detail: env.publicData ? env.publicData(detail) : detail });
+      failures = outcomeError ? failures + 1 : 0;
       retryTool=null;
       if (errors.length && ['annotate_source','mark_source','generate_notes','edit_markup'].includes(tool.name)) retryTool=tool;
       if (value?.requiresUserInteraction || retryTool) {
@@ -215,7 +288,8 @@ export async function runAssistantTask({ history, context, ask, env, confirm, em
       retryTool=null;
       if (env.signal?.aborted) { emit({ id: eventId, type: 'action', text: '操作已停止', status: 'stopped' }); throw error; }
       result = { ok: false, error: error.message };
-      emit({ id: eventId, type: 'action', text: '助手操作', status: 'error', detail: error.message });
+      if (unplannedWrite) unfinishedWrites.set(writeKey, writeLabel);
+      emit({ id: eventId, type: 'action', text: error.message, status: 'error', detail: tool.name + ' · ' + error.message });
       failures++;
     }
     observations.push({ tool: tool.name, ...result });

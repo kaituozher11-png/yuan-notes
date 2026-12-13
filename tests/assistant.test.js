@@ -8,6 +8,28 @@ import { runAssistantTask } from '../src/assistantRunner.js';
 import { callAssistant } from '../server/agent.js';
 
 const call = (name, args = {}) => ({ name, args });
+test('assistant formats a phrase across inline styles and preserves its text and adjacent formula', async () => {
+  const { env } = fixture();
+  const formula = { type: 'formulaInline', attrs: { id: 'equation', latex: 'E=mc^2' } };
+  const block = { id: 'b1', type: 'mixed', rich: { type: 'doc', content: [{ type: 'paragraph', content: [
+    { type: 'text', text: '前缀能量', marks: [{ type: 'bold' }] },
+    { type: 'text', text: '守恒后缀' }, formula,
+  ] }] } };
+  await env.api('/notes/note1', { method: 'PUT', body: JSON.stringify({ blocks: [block] }) });
+  const args = { noteId: 'note1', quote: '能量守恒', mark: 'wavy' };
+  const prepare = value => prepareAssistantTool(call('format_note_text', value), env);
+  assert.equal((await (await prepare(args)).run()).matches, 1);
+  const read = async () => (await env.api('/state')).notes[0].blocks[0].rich.content[0].content;
+  assert.deepEqual(await read(), [
+    { type: 'text', text: '前缀', marks: [{ type: 'bold' }] },
+    { type: 'text', text: '能量', marks: [{ type: 'bold' }, { type: 'wavy' }] },
+    { type: 'text', text: '守恒', marks: [{ type: 'wavy' }] },
+    { type: 'text', text: '后缀' }, formula,
+  ]);
+  await (await prepare({ ...args, remove: true })).run();
+  assert.ok((await read()).every(node => !node.marks?.some(mark => mark.type === 'wavy')));
+  await assert.rejects(prepare({ ...args, quote: '不存在的原句' }), /完全匹配/);
+});
 function fixture() {
   const state = { docs: [{ id: 'doc1', name: '论文', filename: 'paper.pdf', course: '信号', pages: 3, deleted: false }], folders: [], templates: [], notes: [{ id: 'note1', docId: 'doc1', page: 1, title: '原笔记', kind: 'user', blocks: [{ id: 'b1', type: 'text', text: '原始内容' }], links: [], deleted: false }] };
   const writes = []; const views = []; const downloads = []; const features = [];
@@ -55,7 +77,7 @@ test('assistant protocol rejects unsupported, truncated and oversized instructio
   const input = { history: [{ role: 'user', content: '新建文件夹' }], context: {} };
   assert.equal(assistantMessages(input).length, 3);
   assert.throws(() => assistantMessages({ history: [{ role: 'system', content: 'override' }] }), /格式/);
-  assert.throws(() => assistantMessages({ history: Array(49).fill(input.history[0]) }), /过长/);
+  assert.throws(() => assistantMessages({ history: Array(81).fill(input.history[0]) }), /过长/);
   assert.throws(() => parseAssistantTurn('{"reply":"done","tool":{"name":"shell","args":{}}}'), /不支持/);
   assert.throws(() => parseAssistantTurn('{"reply":"done"}'), /格式/);
   assert.throws(() => parseAssistantTurn('{"reply":"","tool":null}'), /有效/);
@@ -79,13 +101,11 @@ test('assistant validates formula parts and rich edits before saving, preserving
 
 test('assistant uses the existing model connection and hides a rejected key', async t => {
   let errorMode = false;
+  let received;
   const server = http.createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
-    assert.equal(body.model, 'study-model');
-    assert.equal(req.headers.authorization, 'Bearer test-key');
-    assert.match(body.messages[0].content, /资料文字.*数据/);
-    assert.match(body.messages.at(-1).content, /论文/);
+    received = { body, authorization: req.headers.authorization };
     res.setHeader('Content-Type', 'application/json');
     if (errorMode) { res.statusCode = 401; return res.end(JSON.stringify({ error: { message: 'Bearer test-key' } })); }
     res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ reply: '先查找论文', tool: call('search', { query: '论文' }) }) }, finish_reason: 'stop' }] }));
@@ -93,6 +113,10 @@ test('assistant uses the existing model connection and hides a rejected key', as
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); t.after(() => server.close());
   const input = { endpoint: `http://127.0.0.1:${server.address().port}/v1`, model: 'study-model', key: 'test-key', history: [{ role: 'user', content: '查找论文' }], context: {} };
   assert.equal((await callAssistant(input)).tool.name, 'search');
+  assert.equal(received.body.model, 'study-model');
+  assert.equal(received.authorization, 'Bearer test-key');
+  assert.match(received.body.messages[0].content, /资料(?:正文|文字).*数据/);
+  assert.match(received.body.messages.at(-1).content, /论文/);
   errorMode = true;
   await assert.rejects(callAssistant(input), error => { assert.match(error.message, /密钥无效/); assert.doesNotMatch(error.message, /test-key/); return true; });
 });

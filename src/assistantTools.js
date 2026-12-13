@@ -1,9 +1,9 @@
 import { assistantTools } from './assistantProtocol.js';
 import { aiNotePresets, validateGenerationMode, validateAiGuidance, validateAiOutline } from './aiNoteOutline.js';
-import { freeNoteBlocks, partsToRich } from './richDocument.js';
+import { blockToRich, formatRichQuote, freeNoteBlocks, partsToRich } from './richDocument.js';
 import { folderName, folderTarget } from './libraryFolders.js';
 import { SHAPES, autoLayout, mapDimensions, MAX_MAP_SIZE, normalizeMap, nodeSize, newNode, prepareGeneratedMindMap, styleMindMap } from './mindMapModel.js';
-import { validateMarkup } from '../server/markup.js';
+import { lineMarkupLabels, markupStrokeTools, validateMarkup } from '../server/markup.js';
 import { sourcePages, sourceTargetTask, editMarkupTask } from './assistantSource.js';
 import { annotateSourceTask } from './sourceStickies.js';
 import { generationWithPreferences } from './assistantLearning.js';
@@ -93,7 +93,7 @@ function richOf(doc, env) {
     const type = node.type;
     if (type === 'text') {
       const result = { type, text: str(node.text, 20000, '正文') };
-      if (node.marks) result.marks = node.marks.map(mark => { check(['bold', 'italic', 'strike', 'code', 'underline'].includes(mark.type), '不支持的文字样式'); return { type: mark.type }; });
+      if (node.marks) result.marks = node.marks.map(mark => { check(['bold', 'italic', 'code', ...Object.keys(lineMarkupLabels)].includes(mark.type), '不支持的文字样式'); return { type: mark.type }; });
       return result;
     }
     if (type === 'formulaInline') return { type, attrs: { id: node.attrs?.id || uid(), latex: assistantFormula(str(node.attrs?.latex, 12000, '公式')) } };
@@ -120,7 +120,12 @@ const noteInfo = note => ({ id: note.id, docId: note.docId, page: note.page, tit
 
 export function assistantContext(state, current, attachments = []) {
   const doc = state.docs.find(item => item.id === current.docId && !item.deleted);
-  return { current: doc ? { document: docInfo(doc), scope:current.scope || 'document', readingPage:current.page, noteId: current.noteId || null, selection: String(current.selection || '').slice(0, 3000), rect: current.rect || null } : null,
+  const notes = doc ? state.notes.filter(item => item.docId === doc.id && !item.deleted) : [];
+  const note = notes.find(item => item.id === current.noteId);
+  return { current: doc ? { document: docInfo(doc), scope:current.scope || 'document', readingPage:current.page,
+    noteId: note?.id || null, note: note ? noteInfo(note) : null,
+    pageNotes: notes.filter(item => item.page === current.page).slice(0, 8).map(noteInfo),
+    selection: String(current.selection || '').slice(0, 3000), rect: current.rect || null } : null,
     documents: state.docs.filter(item => !item.deleted).slice(0, 30).map(docInfo), folders: (state.folders || []).slice(0, 80),
     templates: state.templates.slice(0, 30), attachments, documentCount: state.docs.filter(item => !item.deleted).length };
 }
@@ -161,8 +166,9 @@ export async function prepareAssistantTool(tool, env) {
   switch (tool.name) {
     case 'plan_task': {
       check(Array.isArray(args.steps) && args.steps.length && args.steps.length<=64,'请列出有效的任务步骤');
-      const steps=args.steps.map(item=>{
-        check(Object.hasOwn(assistantTools,item?.tool) && !['plan_task','ask_user'].includes(item.tool),'计划包含未知操作');
+      const steps=args.steps.map((item,index)=>{
+        check(Object.hasOwn(assistantTools,item?.tool) && !['plan_task','ask_user'].includes(item.tool),
+          '计划包含未知操作：第 '+(index+1)+' 步「'+String(item?.tool ?? '未填写工具名').slice(0,100)+'」。请使用工具清单中的名称；最终汇报在步骤执行完后直接回复。');
         check(item.args===undefined || object(item.args) && JSON.stringify(item.args).length<=1600,'步骤目标参数无效');
         const readPages=item.readPages;
         check(readPages===undefined || readPages==='document' || Array.isArray(readPages) && readPages.length>0 && readPages.every(p=>Number.isSafeInteger(p) && p>=1),'取材页码无效');
@@ -241,7 +247,10 @@ export async function prepareAssistantTool(tool, env) {
     }
     case 'read_page': {
       const doc = docBy(args.docId); const page = pageOf(doc, args.page);
-      return task(`读取《${doc.name}》第${page}页`, async () => ({ document: docInfo(doc), page, ...await env.api(`/docs/${doc.id}/pages/${page}/text`, { signal: env.signal }) }));
+      return task(`读取《${doc.name}》第${page}页`, async () => {
+        const result = await env.api(`/docs/${doc.id}/pages/${page}/text`, { signal: env.signal });
+        return { document: docInfo(doc), page, ...result, ...(!result.text?.trim() ? { notice: '此页没有可提取文字，可尝试读取整页图像。' } : {}) };
+      });
     }
     case 'read_pages': {
       const doc = docBy(args.docId);
@@ -257,7 +266,7 @@ export async function prepareAssistantTool(tool, env) {
             pages.push({ page, text: text.slice(0, maximum), truncated: text.length > maximum, ...(text ? {} : { notice: '此页没有可提取文字，不代表没有图像内容' }) });
           } catch (error) { if (env.signal?.aborted) throw error; pages.push({ page, error: error.message }); }
         }
-        return { document: docInfo(doc), pages, pagesRead: pages.filter(page => !page.error).map(page => page.page), complete: pages.every(page => !page.error && !page.truncated) };
+        return { document: docInfo(doc), pages, pagesRead: pages.filter(page => !page.error).map(page => page.page), complete: pages.every(page => !page.error && !page.truncated && page.text?.trim()) };
       });
     }
     case 'read_note': {
@@ -327,6 +336,24 @@ export async function prepareAssistantTool(tool, env) {
       const block = args.block === null ? null : blockOf(args.block, env, args.blockId);
       const blocks = block ? note.blocks.map(item => item.id === args.blockId ? block : item) : note.blocks.filter(item => item.id !== args.blockId);
       return task(`${block ? '修改' : '删除'}“${note.title}”中的区块`, saveNote(note, { blocks }), true);
+    }
+    case 'format_note_text': {
+      fields(args, ['noteId', 'blockId', 'quote', 'mark', 'remove']);
+      const note = noteBy(args.noteId);
+      const quote = str(args.quote, 3000, '要标记的笔记文字');
+      check(Object.hasOwn(lineMarkupLabels, args.mark), '请选择下划线、波浪线或删除线');
+      check(args.remove === undefined || typeof args.remove === 'boolean', '移除标记须为布尔值');
+      const original = note.blocks || [];
+      let matches = 0;
+      const blocks = original.map(block => {
+        if (!['mixed', 'text'].includes(block.type) || (args.blockId !== undefined && block.id !== args.blockId)) return block;
+        const formatted = formatRichQuote(blockToRich(block), quote, args.mark, args.remove);
+        matches += formatted.matches;
+        return formatted.matches ? { id: block.id, type: 'mixed', rich: formatted.rich } : block;
+      });
+      check(matches > 0, '笔记中没有找到完全匹配的文字，请先读取笔记并核对原句');
+      const save = saveNote(note, { blocks });
+      return task(`${args.remove ? '移除' : '添加'}${lineMarkupLabels[args.mark]} · “${note.title}”的 ${matches} 处文字`, async () => ({ ...await save(), matches }), true);
     }
     case 'duplicate_note': {
       const note = noteBy(args.noteId); const title = str(args.title || `${note.title} 副本`, 100, '笔记标题');
@@ -502,7 +529,7 @@ export async function prepareAssistantTool(tool, env) {
     case 'configure_view': {
       check(env.current?.docId, '请先打开一份资料');
       const value = fields(args, ['layout', 'zoom', 'noteWidth', 'treeOpen', 'showStickies', 'stickyPlacement','markupTool','markupColor','markupSize']);
-      if (value.markupTool !== undefined) check(['pen','highlighter','eraser','sticky','off'].includes(value.markupTool),'标记工具无效');
+      if (value.markupTool !== undefined) check([...markupStrokeTools,'sticky','off'].includes(value.markupTool),'标记工具无效');
       if (value.markupColor !== undefined) color(value.markupColor);
       if (value.markupSize !== undefined) number(value.markupSize,1,10);
       if (value.layout !== undefined) check(['doc', 'split', 'note'].includes(value.layout));
@@ -514,10 +541,10 @@ export async function prepareAssistantTool(tool, env) {
     }
     case 'open_feature': {
       if ('folderId' in args) { check(args.feature==='import' || args.feature==='library'); folderTarget(state,args.folderId); }
-      check(['import', 'restore', 'models', 'templates', 'trash', 'library', 'drawing', 'mindmap', 'formula', 'image', 'region', 'pen', 'highlighter', 'eraser', 'sticky', 'undo', 'redo'].includes(args.feature), '功能入口不存在');
+      check(['import', 'restore', 'models', 'templates', 'trash', 'library', 'drawing', 'mindmap', 'formula', 'image', 'region', ...markupStrokeTools, 'sticky', 'undo', 'redo'].includes(args.feature), '功能入口不存在');
       let doc;
       if (!['import', 'restore', 'models', 'templates', 'trash', 'library'].includes(args.feature)) { doc = docBy(args.docId); pageOf(doc, args.page); if (args.noteId) { const note = noteBy(args.noteId); check(note.docId === doc.id && note.page === args.page); } }
-      const titles = { import: '资料导入', restore: '备份恢复', models: '模型连接', templates: '模板管理', trash: '回收站', library: '资料库', drawing: '手写笔记', mindmap: '思维导图', formula: '公式编辑', image: '图片编辑', region: '原文框选', pen: '画笔', highlighter: '荧光笔', eraser: '橡皮擦', sticky: '便利贴', undo: '撤销', redo: '重做' };
+      const titles = { import: '资料导入', restore: '备份恢复', models: '模型连接', templates: '模板管理', trash: '回收站', library: '资料库', drawing: '手写笔记', mindmap: '思维导图', formula: '公式编辑', image: '图片编辑', region: '原文框选', pen: '画笔', highlighter: '荧光笔', eraser: '橡皮擦', ...lineMarkupLabels, sticky: '便利贴', undo: '撤销', redo: '重做' };
       return task(`打开${titles[args.feature]}功能`, async () => await env.feature({ ...args, doc }) || { opened: true, requiresUserInteraction: true, message: '已打开操作入口，需用户在界面完成交互，不代表操作已完成。' });
     }
     default: throw new Error('未实现的助手操作');

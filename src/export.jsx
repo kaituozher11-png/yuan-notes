@@ -49,6 +49,8 @@ function RichPrintNode({ node }) {
     if (mark.type === 'bold') return <strong>{content}</strong>;
     if (mark.type === 'italic') return <em>{content}</em>;
     if (mark.type === 'strike') return <s>{content}</s>;
+    if (mark.type === 'underline') return <u>{content}</u>;
+    if (mark.type === 'wavy') return <span data-wavy-underline="" style={{ textDecorationLine: 'underline', textDecorationStyle: 'wavy' }}>{content}</span>;
     if (mark.type === 'code') return <code>{content}</code>;
     return content;
   }, node.text || '');

@@ -87,8 +87,9 @@ export async function importDocument(file) {
 }
 
 export function pdfPath(id) { return path.join(getDataDir(), 'documents', id, 'preview.pdf'); }
-export async function pageText(id, page, max = 20000) {
-  const { stdout } = await runRequired(bin('pdftotext'), ['-f', String(page), '-l', String(page), '-layout', '-enc', 'UTF-8', pdfPath(id), '-'], { timeout: 30000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, 'Poppler PDF 工具');
+export async function pageText(id, page, max = 20000, { preserveLayout = true } = {}) {
+  const layout = preserveLayout ? ['-layout'] : [];
+  const { stdout } = await runRequired(bin('pdftotext'), ['-f', String(page), '-l', String(page), ...layout, '-enc', 'UTF-8', pdfPath(id), '-'], { timeout: 30000, maxBuffer: 4 * 1024 * 1024, windowsHide: true }, 'Poppler PDF 工具');
   return stdout.replace(/\f/g, '').trim().slice(0, max);
 }
 

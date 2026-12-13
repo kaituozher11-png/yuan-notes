@@ -214,7 +214,7 @@ app.get('/api/docs/:id/pages/:page/text', async (req, res) => {
   try {
     const s = await getState(); const doc = currentDoc(s, req.params.id); const page = Number(req.params.page);
     if (!doc || !Number.isInteger(page) || page < 1 || page > doc.pages) return res.sendStatus(404);
-    res.json({ text: await pageText(doc.id, page) });
+    res.json({ text: await pageText(doc.id, page, 20000, { preserveLayout: false }) });
   } catch (err) { error(res, err); }
 });
 app.route('/api/docs/:id/pages/:page/markup').put(saveMarkup).patch(saveMarkup);

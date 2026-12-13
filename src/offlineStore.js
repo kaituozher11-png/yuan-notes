@@ -312,8 +312,11 @@ export async function offlineRestore(file) {
   if (!Array.isArray(restored.docs) || !Array.isArray(restored.notes) || !Array.isArray(restored.templates) ||
       (restored.folders !== undefined && !Array.isArray(restored.folders))) throw new Error('备份数据格式无效');
   if (restored.docs.length > 2000 || restored.notes.length > 100000 || restored.templates.length > 10000) throw new Error('备份内容超过支持范围');
+  const documentIds = new Set();
   const pdfs = restored.docs.map((doc) => {
     if (!/^[0-9a-f-]{36}$/.test(doc.id)) throw new Error('备份中的资料编号无效');
+    if (documentIds.has(doc.id)) throw new Error('备份中存在重复的资料编号');
+    documentIds.add(doc.id);
     const pdf = archive[`documents/${doc.id}/preview.pdf`];
     if (!pdf || strFromU8(pdf.subarray(0, 5)) !== '%PDF-') throw new Error(`备份中缺少 ${doc.name} 的 PDF`);
     return [doc.id, new Blob([pdf], { type: 'application/pdf' })];

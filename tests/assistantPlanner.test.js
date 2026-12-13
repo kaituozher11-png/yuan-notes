@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {runAssistantTask} from '../src/assistantRunner.js';
 import {assistantTools,nativeAssistantTools,requestAssistantTurn} from '../src/assistantProtocol.js';
-import {prepareAssistantTool} from '../src/assistantTools.js';
+import {assistantContext,prepareAssistantTool} from '../src/assistantTools.js';
 import {explainStickyBatch} from '../src/stickyExplanations.js';
 import {appendMarkup} from '../server/markup.js';
 
@@ -65,6 +65,119 @@ test('每项有新结果的长计划可以超过12步',async()=>{
   const reads=Array.from({length:22},(_,i)=>tool('read_page',{docId:'d',page:i+1}));
   const result=await run([...reads,done]);
   assert.equal(result.observations.filter(o=>o.ok).length,22);
+});
+
+test('标记没有命中时保留目标，核对原文后才算完成',async()=>{
+  const {run,env,doc,events}=setup();
+  const rect={x:.1,y:.2,width:.3,height:.02};
+  env.openPdf=async()=>({locate:async(_page,_target,quote)=>({readable:true,targets:quote==='能量守恒'?[{text:quote,rects:[rect]}]:[]}),close:async()=>{}});
+  const steps=[{goal:'标记第2页结论',tool:'mark_source',args:{docId:'d',page:2,target:'text'}}];
+  const actions=[tool('plan_task',{steps}),tool('mark_source',{...steps[0].args,quote:'能量守横'}),done,
+    tool('read_page',{docId:'d',page:2}),tool('mark_source',{...steps[0].args,quote:'能量守恒'}),done];
+  const result=await run([], {ask:async({context})=>{
+    if (actions.length===3) {
+      assert.equal(doc.markup[2],undefined);
+      assert.deepEqual(context.remainingSteps,steps);
+    }
+    return actions.shift();
+  }});
+  assert.equal(actions.length,0);
+  assert.equal(doc.markup[2].strokes.length,1);
+  assert.match(result.observations[1].error,/未找到/);
+  assert.equal(events.filter(event=>event.type==='assistant' && event.text===done.reply).length,1);
+});
+
+test('没有计划时，写入失败也会阻止助手直接宣称完成',async()=>{
+  const {run,env,library,events}=setup();
+  const api=env.api;let attempts=0;
+  env.api=async(route,options)=>{
+    if (route==='/notes' && ++attempts===1) throw Error('资料暂时无法保存');
+    return api(route,options);
+  };
+  const create=tool('create_note',{docId:'d',page:2,title:'复习笔记'});
+  const result=await run([{...create,reply:'笔记已经写好了'},done,create,done]);
+  assert.equal(attempts,2);
+  assert.equal(library.notes.length,1);
+  assert.equal(result.observations[0].ok,false);
+  assert.equal(result.observations[1].ok,true);
+  assert.ok(!events.some(event=>event.text==='笔记已经写好了'));
+});
+
+test('按计划范围逐页给结论画线，保留剩余页并拒绝越界或改用其他线型',async()=>{
+  const {run,env,doc,saved}=setup();
+  const rect={x:.1,y:.2,width:.3,height:.02};
+  env.openPdf=async()=>({locate:async(_page,_target,quote)=>({readable:true,targets:[{text:quote,rects:[rect]}]}),close:async()=>{}});
+  const args={docId:'d',target:'text',tool:'underline'};
+  const step={goal:'标记两页结论',tool:'mark_source',args:{...args,scope:'document',pages:[3,9]}};
+  const mark=(page,changes={})=>tool('mark_source',{...args,page,quote:'原文结论',...changes});
+  const paused=await run([tool('plan_task',{steps:[step]}),mark(3),tool('ask_user',{question:'继续核对下一条？'})]);
+  assert.ok(paused.paused);
+  assert.deepEqual(Object.keys(doc.markup),['3']);
+  assert.deepEqual(saved().remaining[0].pendingPages,[9]);
+  const result=await run([mark(4),mark(9,{tool:'strike'}),mark(9),done],{state:saved(),answer:'继续'});
+  assert.deepEqual(result.observations.filter(o=>!o.ok).map(o=>o.tool),['mark_source','mark_source']);
+  assert.deepEqual(Object.keys(doc.markup),['3','9']);
+  assert.ok(Object.values(doc.markup).every(m=>m.strokes.length===1 && m.strokes[0].tool==='underline'));
+});
+
+test('重新规划填了未知工具或漏项后，可以沿用原计划读页并保存下划线',async()=>{
+  const {run,env,doc}=setup();
+  const read={goal:'读取论文',tool:'read_pages',args:{docId:'d',pages:[1,2]}};
+  const mark={goal:'逐句标注重要结论',tool:'mark_source',args:{docId:'d',scope:'document',target:'text',tool:'underline'}};
+  const rect={x:.1,y:.4,width:.17,height:.02};
+  env.openPdf=async()=>({locate:async(page,target,quote)=>({readable:true,targets:quote==='课程资料'?[{text:quote,rects:[rect]}]:[]}),close:async()=>{}});
+  const result=await run([tool('plan_task',{steps:[read,mark]}),
+    tool('plan_task',{steps:[{goal:'汇报',tool:'finish_task'}]}),tool('plan_task',{steps:[mark]}),
+    tool(read.tool,read.args),tool(mark.tool,{docId:'d',page:2,target:'text',quote:'课程资料',tool:'underline'}),done]);
+  assert.match(result.observations[1].error,/第 1 步「finish_task」/);
+  assert.match(result.observations[2].error,/读取论文/);
+  assert.doesNotMatch(result.observations[2].error,/逐句标注/);
+  assert.equal(doc.markup[2].strokes[0].tool,'underline');
+});
+
+test('打开的笔记与正在阅读的原文页分开提供，排除回收站中的对象',()=>{
+  const {library}=setup();
+  const target={id:'target',docId:'d',page:1,title:'第1页复习',kind:'user'};
+  library.notes.push(target,{...target,id:'deleted',deleted:true}, {...target,id:'page2',page:2,title:'当前原文页笔记'});
+  const current=assistantContext(library,{docId:'d',page:2,noteId:'target'}).current;
+  assert.equal(current.readingPage,2);
+  assert.deepEqual(current.note,{...target,deleted:false});
+  assert.deepEqual(current.pageNotes.map(note=>note.id),['page2']);
+  assert.equal(assistantContext(library,{docId:'d',page:2,noteId:'deleted'}).current.noteId,null);
+});
+
+test('明确的选区线型由本地工具完成，即使已连接模型',async()=>{
+  const {run,env,doc}=setup();
+  env.current.rects=[{x:.1,y:.2,width:.3,height:.02}];
+  env.openPdf=async()=>assert.fail('当前选区已经有坐标');
+  const result=await run([], {history:[{role:'user',content:'给当前选区加波浪线'}],ask:async()=>assert.fail('明确的单步指令无需调用模型')});
+  assert.equal(doc.markup[2].strokes[0].tool,'wavy');
+  assert.match(result.reply,/新增 1 处标记/);
+});
+
+test('批量阅读缺页时暂停完成声明，补读扫描页后保留其余已读页',async()=>{
+  const {run,env,events}=setup();
+  env.model.vision=true;
+  env.openPdf=async()=>({crop:async()=> 'data:image/png;base64,YQ==',close:async()=>{}});
+  const api=env.api, pagesRead=[];
+  env.api=async(route,options)=>{
+    if (route.endsWith('/text')) {
+      const page=Number(route.split('/')[4]);pagesRead.push(page);
+      return {text:page===2?'':`第${page}页正文`};
+    }
+    if (route==='/assistant/visual') return {text:'第2页是扫描图表'};
+    return api(route,options);
+  };
+  const args={docId:'d',pages:[1,2,3]};
+  const actions=[tool('plan_task',{steps:[{goal:'读完前3页',tool:'read_pages',args}]}),
+    tool('read_pages',args),done,tool('read_visual',{docId:'d',page:2,question:'读取整页'}),done];
+  await run([], {ask:async({context})=>{
+    if (actions.length===2) assert.equal(context.remainingSteps[0].goal,'读完前3页');
+    return actions.shift();
+  }});
+  assert.equal(actions.length,0);
+  assert.deepEqual(pagesRead,[1,2,3]);
+  assert.equal(events.filter(event=>event.type==='assistant' && event.text===done.reply).length,1);
 });
 
 test('批量解释容纳多行内容，编号不完整时逐项重试，不使用截断回应', async()=>{

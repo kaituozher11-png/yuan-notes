@@ -1,10 +1,18 @@
 const inPage = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+export const lineMarkupLabels = { underline: '下划线', wavy: '波浪线', strike: '删除线' };
+export const isLineMarkup = tool => Object.hasOwn(lineMarkupLabels, tool);
+export const markupStrokeTools = ['pen', 'highlighter', 'eraser', ...Object.keys(lineMarkupLabels)];
+
+export function sourceMarkStroke(rect, tool, color, size) {
+  const y = Math.min(1, rect.y + rect.height * (tool === 'pen' || tool === 'underline' || tool === 'wavy' ? .95 : .5));
+  return { tool, color, size, points: [[rect.x, y], [Math.min(1, rect.x + rect.width), y]], ...(tool === 'pen' ? {} : { rect }) };
+}
 
 export function validateMarkup(input) {
   if (!input || typeof input !== 'object' || !Array.isArray(input.strokes) || !Array.isArray(input.stickies)) throw new Error('原文标记格式无效');
   if (input.strokes.length > 1000) throw new Error('本页笔迹数量过多');
   const strokes = input.strokes.map((stroke) => {
-    if (!['pen', 'highlighter', 'eraser'].includes(stroke.tool)
+    if (!markupStrokeTools.includes(stroke?.tool)
       || !/^#[0-9a-fA-F]{6}$/.test(stroke.color)
       || !Number.isFinite(stroke.size) || stroke.size < 1 || stroke.size > 40
       || !Array.isArray(stroke.points) || !stroke.points.length || stroke.points.length > 2500
@@ -12,7 +20,7 @@ export function validateMarkup(input) {
     const result = { tool: stroke.tool, color: stroke.color, size: stroke.size, points: stroke.points };
     if (stroke.rect !== undefined) {
       const r = stroke.rect;
-      if (!['highlighter','eraser'].includes(stroke.tool) || !r || ![r.x,r.y,r.width,r.height].every(inPage) ||
+      if ((!['highlighter','eraser'].includes(stroke.tool) && !isLineMarkup(stroke.tool)) || !r || ![r.x,r.y,r.width,r.height].every(inPage) ||
           !r.width || !r.height || r.x+r.width > 1.000001 || r.y+r.height > 1.000001) throw new Error('荧光标记区域无效');
       result.rect = { x:r.x, y:r.y, width:r.width, height:r.height };
     }
@@ -69,10 +77,11 @@ export function appendMarkup(current = emptyMarkup(), input) {
   const add = validateMarkup({ strokes:input.strokes ?? [], stickies:input.stickies ?? [] });
   // A highlight underneath a later erasure can legitimately be painted again.
   const lastErase = current.strokes.findLastIndex(s=>s.tool==='eraser');
-  const rects = new Set(current.strokes.slice(lastErase+1).filter(s=>s.rect).map(s=>JSON.stringify([s.color,s.rect])));
+  const signature = stroke => JSON.stringify([stroke.tool, stroke.color, stroke.rect]);
+  const rects = new Set(current.strokes.slice(lastErase+1).filter(s=>s.rect).map(signature));
   const strokes = add.strokes.filter(s=>{
     if (!s.rect || s.tool==='eraser') return true;
-    const key = JSON.stringify([s.color,s.rect]);
+    const key = signature(s);
     if (rects.has(key)) return false;
     rects.add(key);
     return true;

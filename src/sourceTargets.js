@@ -89,10 +89,24 @@ function quoteTargets(rows, quote) {
       positions.push({ run, i, line });
     }
   }
+  // Poppler may join a wrapped word while PDF.js retains the printed hyphen.
+  // Only elide a hyphen between letters at an actual line break.
+  let offsets;
+  if (!text.includes(needle)) {
+    offsets = [];
+    for (let i=0; i<text.length; i++) {
+      if (text[i] === '-' && positions[i+1]?.line > positions[i].line &&
+          /\p{L}/u.test(text[i-1] || '') && /\p{L}/u.test(text[i+1] || '')) continue;
+      offsets.push(i);
+    }
+    text = offsets.map(i => text[i]).join('');
+  }
   const found = [];
   for (let start=text.indexOf(needle); start>=0; start=text.indexOf(needle,start+needle.length)) {
     const parts = [];
-    for (const { run,i,line } of positions.slice(start,start+needle.length)) {
+    const first = offsets ? offsets[start] : start;
+    const last = offsets ? offsets[start+needle.length-1] : start+needle.length-1;
+    for (const { run,i,line } of positions.slice(first,last+1)) {
       const w = (run.right-run.left)/run.text.length;
       const r = { ...run, left: run.left+w*i, right: run.left+w*(i+1) };
       if (parts.at(-1)?.line !== line) parts.push({ line, runs: [] });
@@ -101,6 +115,34 @@ function quoteTargets(rows, quote) {
     found.push({ text:quote, boxes:parts.map(p=>bounds(p.runs)) });
   }
   return found;
+}
+
+// Proofs often number both margins. Require a sequence on distinct lines
+// so isolated numbers (including measurements in the text) stay searchable.
+function proofLineNumbers(column, width) {
+  const groups = new Map();
+  for (const run of column) {
+    if (!/^\d+$/.test(run.text) || !(run.right < width*.07 || run.left > width*.93)) continue;
+    for (const edge of ['left', 'right']) {
+      const key = edge + Math.round(run[edge]/3);
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(run);
+    }
+  }
+  const numbers = new Set();
+  for (const group of groups.values()) {
+    let sequence = [];
+    for (const run of group.sort((a,b) => a.y-b.y)) {
+      const last = sequence.at(-1);
+      if (last && (run.y <= last.y || Number(run.text) !== Number(last.text)+1)) {
+        if (sequence.length >= 4) sequence.forEach(r => numbers.add(r));
+        sequence = [];
+      }
+      sequence.push(run);
+    }
+    if (sequence.length >= 4) sequence.forEach(r => numbers.add(r));
+  }
+  return numbers;
 }
 
 export function locateSourceTargets(items, view, viewport, target, quote, withContext = false) {
@@ -122,12 +164,8 @@ export function locateSourceTargets(items, view, viewport, target, quote, withCo
   }
   const targets = columns.flatMap(([left,right])=>{
     const column = runs.filter(r=>r.left>=left && r.left<right);
-    // Isolated margin line numbers in proofs do not belong to equations.
-    const numbers = new Map();
-    for (const r of column) if (/^\d+$/.test(r.text) && (r.left<width*.07 || r.left>width*.93)) {
-      const key = Math.round(r.right/3); numbers.set(key,(numbers.get(key)||0)+1);
-    }
-    const rows = makeRows(column.filter(r=>!(target==='formulas' && /^\d+$/.test(r.text) && numbers.get(Math.round(r.right/3))>=4)));
+    const numbers = proofLineNumbers(column, width);
+    const rows = makeRows(column.filter(r => !numbers.has(r)));
     return (target==='formulas' ? formulaTargets(rows,left,right) : quoteTargets(rows,quote)).map(t=>{
       const boxes=t.boxes || [t.box];
       const result={text:t.text,...(t.number?{number:t.number}:{}),rects:boxes.map(screenRect).filter(r=>r.width>0 && r.height>0)};

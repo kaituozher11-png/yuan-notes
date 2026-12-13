@@ -126,11 +126,11 @@ test('real API resumes two screenshot failures, uses native repair and creates o
     if (wire === 1) response = { content: JSON.stringify(turn('read_pages', { docId, pages: [1,2,3,4,5] })) };
     if (wire === 2) response = { content: JSON.stringify(turn('read_pages', { docId, pages: [6,7,8,9,10] })) };
     if (wire === 3) response = { content: JSON.stringify(turn('read_note', { noteId })) };
-    if (wire >= 4 && wire <= 6) response = { content: '{"reply":"新增导图","tool":' };
-    if (wire === 7) { assert.match(JSON.stringify(payload.messages), /继续原任务，上一步未执行/); response = { content: '请继续' }; }
-    if (wire === 8) { assert.equal(payload.tools[0].function.name, 'yuan_notes_action'); assert.ok(!JSON.stringify(payload.messages).includes('请继续"'), 'invalid draft must not be copied as successful context'); response = { content: null, tool_calls: [{ function: { name: 'yuan_notes_action', arguments: JSON.stringify(turn('append_content', { noteId, parts: [graph] })) } }] }; }
-    if (wire === 9) response = { content: JSON.stringify(turn('append_content', { noteId, parts: [{ ...graph, nodes: graph.nodes.map(n => ({ ...n, x: 120, y: 240, shape: 'rectangle' })) }] })) };
-    if (wire === 10) response = { content: JSON.stringify({ reply: '导图已保存一次，原笔记保留', tool: null }) };
+    if (wire >= 4 && wire <= 7) response = { content: '{"reply":"新增导图","tool":' };
+    if (wire === 8) { assert.match(JSON.stringify(payload.messages), /继续原任务，上一步未执行/); response = { content: '请继续' }; }
+    if (wire === 9) { assert.equal(payload.tools[0].function.name, 'yuan_notes_action'); assert.ok(!JSON.stringify(payload.messages).includes('请继续"'), 'invalid draft must not be copied as successful context'); response = { content: null, tool_calls: [{ function: { name: 'yuan_notes_action', arguments: JSON.stringify(turn('append_content', { noteId, parts: [graph] })) } }] }; }
+    if (wire === 10) response = { content: JSON.stringify(turn('append_content', { noteId, parts: [{ ...graph, nodes: graph.nodes.map(n => ({ ...n, x: 120, y: 240, shape: 'rectangle' })) }] })) };
+    if (wire === 11) response = { content: JSON.stringify({ reply: '导图已保存一次，原笔记保留', tool: null }) };
     assert.ok(response); res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ choices: [{ finish_reason: response.tool_calls ? 'tool_calls' : 'stop', message: response }] }));
   }); await new Promise(r => provider.listen(0, '127.0.0.1', r));
   const child = spawn(process.execPath, ['server/index.js'], { env: { ...process.env, PORT: '0', YINGXING_DATA_DIR: directory }, stdio: ['ignore','pipe','pipe'], windowsHide: true });
@@ -143,6 +143,6 @@ test('real API resumes two screenshot failures, uses native repair and creates o
   const model = { endpoint: `http://127.0.0.1:${provider.address().port}/v1`, model: 'mock', key: 'dummy' }; let saved;
   const settings = { history: [{ role: 'user', content: '读取全篇10页论文，在已有智能笔记下新增一张思维导图' }], context: async () => assistantContext(await api('/state'), { docId, page: 1, noteId }), env: { api }, ask: value => api('/assistant/turn', { method: 'POST', body: JSON.stringify({ ...model, ...value }) }), confirm: async () => true, emit: () => {}, refresh: async () => {}, onCheckpoint: value => saved = value };
   await assert.rejects(runAssistantTask(settings), e => e.code === 'ASSISTANT_FORMAT'); assert.equal(reads, 10); assert.equal(edits, 0); assert.equal(saved.observations.length, 3);
-  const done = await runAssistantTask({ ...settings, state: saved }); assert.equal(wire, 10); assert.equal(reads, 10); assert.equal(edits, 1); assert.equal(done.observations.at(-1).ok, false);
+  const done = await runAssistantTask({ ...settings, state: saved }); assert.equal(wire, 11); assert.equal(reads, 10); assert.equal(edits, 1); assert.equal(done.observations.at(-1).ok, false);
   const persisted = (await api('/state')).notes.find(n => n.id === noteId); assert.deepEqual(persisted.ai, ai); assert.match(JSON.stringify(persisted.blocks), /用户的手写推导说明/); const maps = persisted.blocks.filter(b => b.type === 'mindmap'); assert.equal(maps.length, 1); assert.equal(maps[0].nodes.length, 3); assert.ok(maps[0].nodes.every(n => n.x >= 0 && n.y >= 0));
 });

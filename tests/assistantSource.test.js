@@ -44,12 +44,26 @@ test('本页、指定页、显式全文与选区独立，越界或缺少选区�
   assert.equal((await run('高亮全文公式')).observations[0].result.pages,26);
   const invalid=await run('高亮第27页公式'); assert.equal(invalid.observations[0].ok,false);
   assert.deepEqual(sourcePages(doc,{},env.current),[5]);
-  await run('给选中的文字画下划线');assert.equal(doc.markup[5].strokes.at(-1).tool,'pen');
+  await run('给选中的文字画下划线');assert.equal(doc.markup[5].strokes.at(-1).tool,'underline');
   await run('擦除当前选区');assert.deepEqual(doc.markup[5].strokes.at(-1).rect,rect);
   env.current.rects=[];
   await assert.rejects(tool('mark_source',{target:'selection'}),/选区/);
   assert.equal(localSourceCommand('不要高亮本文公式',env.current),null);
   assert.equal(localSourceCommand('高亮本文公式，然后删除笔记',env.current),null);
+});
+
+test('three line styles coexist at the same position, deduplicate, and clear by style', async () => {
+  const { doc, run, tool } = library();
+  for (const [name, style] of [['下划线', 'underline'], ['波浪线', 'wavy'], ['删除线', 'strike']]) {
+    const result = await run(`给当前选区加${name}`);
+    assert.equal(result.observations[0].result.added, 1);
+    assert.equal(doc.markup[5].strokes.at(-1).tool, style);
+    assert.equal((await run(`给当前选区加${name}`)).observations[0].result.added, 0);
+  }
+  assert.deepEqual(doc.markup[5].strokes[0].points, doc.markup[5].strokes[1].points);
+  assert.ok(doc.markup[5].strokes[2].points[0][1] < doc.markup[5].strokes[0].points[0][1]);
+  await tool('edit_markup', { action: 'clear_strokes', page: 5, strokeTool: 'wavy' });
+  assert.deepEqual(doc.markup[5].strokes.map(item => item.tool), ['underline', 'strike']);
 });
 
 test('真实中文便利贴指令与局部编辑、隐藏、移动、撤销、清理互不覆盖',async()=>{
@@ -108,6 +122,34 @@ test('同一行的双栏公式各自定位，正文中的编号引用不会单�
   const result=locateSourceTargets(items,[10,20,210,320],viewport,'formulas');
   assert.deepEqual(result.targets.map(t=>t.number),['1','2']);
   assert.ok(result.targets.every(t=>t.rects[0].width<.5));
+});
+
+test('跨行结论在双栏审稿稿件中只标记原句，保留正文数字和比较条件',()=>{
+  const items=[];
+  for (let i=0;i<4;i++) {
+    const y=280-i*15;
+    items.push(item(String(i+8),13,y,4),item(String(i+38),201,y,5),
+      item(['Results show', 'an improvement', 'of 9 dB', 'at 30 dBm.'][i],26,y,79),
+      item(['The other', 'column contains', 'a different', 'result.'][i],112,y,80));
+  }
+  const locate=quote=>locateSourceTargets(items,[10,20,210,320],viewport,'text',quote).targets;
+  const left=locate('an improvement of 9 dB at 30 dBm.');
+  assert.equal(left.length,1);
+  assert.equal(left[0].rects.length,3);
+  assert.ok(left[0].rects.every(r=>r.x>.07 && r.x+r.width<.5));
+  assert.equal(locate('The other column contains a different result.')[0].rects.length,4);
+  assert.deepEqual(locate('an improvement of 19 dB at 30 dBm.'),[]);
+  assert.deepEqual(locate('Results show The other'),[]);
+});
+
+test('连字恢复只允许省略换行处的连接号，保留行内术语和数值符号',()=>{
+  const items=[item('no-',25,250,18),item('confidence at -9 dB',25,230,82)];
+  const locate=quote=>locateSourceTargets(items,[10,20,210,320],viewport,'text',quote).targets;
+  for (const quote of ['noconfidence at -9 dB','no-confidence at -9 dB'])
+    assert.equal(locate(quote)[0].rects.length,2);
+  assert.deepEqual(locate('noconfidence at 9 dB'),[]);
+  assert.deepEqual(locateSourceTargets([item('no-confidence',25,250,80)],
+    [10,20,210,320],viewport,'text','noconfidence').targets,[]);
 });
 
 test('从第5页生成整篇26份笔记，选区生成只传入选中的文字，并拒绝过期选区',async()=>{
@@ -212,6 +254,12 @@ test('人工审批在新增便利贴前等待，当前模式不能由模型参�
   const {doc,run}=library();
   const tool={name:'edit_markup',args:{docId:doc.id,page:3,action:'add_sticky',sticky:{text:'练习'},permission:'full'}};
   let requests=0;
+  await assert.rejects(run('添加练习贴纸',{
+    ask:async()=>({reply:'添加便利贴',tool}),
+    confirm:async()=>{requests++;return false;},
+  }),/不支持参数：permission/);
+  assert.equal(requests,0);
+  delete tool.args.permission;
   await run('添加练习贴纸',{
     ask:async()=>({reply:'添加便利贴',tool}),
     confirm:async()=>{requests++;return false;},

@@ -9,6 +9,13 @@ export async function uploadNoteImage(file) {
 }
 
 export function pastedImage(clipboard) {
-  return [...clipboard.files].find((item) => item.type.startsWith('image/'))
-    || [...clipboard.items].find((item) => item.kind === 'file' && item.type.startsWith('image/'))?.getAsFile();
+  return pastedImages(clipboard)[0];
+}
+
+export function pastedImages(clipboard) {
+  const files = Array.from(clipboard?.files || []).filter(file => file.type.startsWith('image/'));
+  if (files.length) return files;
+  return Array.from(clipboard?.items || [])
+    .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+    .map(item => item.getAsFile()).filter(Boolean);
 }

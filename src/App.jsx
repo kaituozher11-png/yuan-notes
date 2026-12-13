@@ -30,6 +30,9 @@ import {
   RotateCcw,
   Search,
   StickyNote,
+  Strikethrough,
+  Underline,
+  Waves,
   Eye,
   EyeOff,
   Settings2,
@@ -63,6 +66,7 @@ import { freeNoteBlocks, richText } from './richDocument';
 import { FormulaEntry, MathDisplay } from "./FormulaDisplay";
 import { findSourceBlockRect } from "./sourceLayout";
 import { uploadNoteImage, pastedImage } from './noteImages';
+import { isLineMarkup, lineMarkupLabels, markupStrokeTools, sourceMarkStroke } from '../server/markup.js';
 const PdfPage = lazy(() => import("./PdfPage"));
 const FormulaEditor = lazy(() => import("./FormulaEditor"));
 const RichNoteEditor = lazy(() => import("./RichNoteEditor"));
@@ -638,6 +642,11 @@ export default function App({ account, onAccount }) {
   }
   const doc = data.docs.find((x) => x.id === docId && !x.deleted);
   const pageMarkup = doc?.markup?.[page] || { strokes: [], stickies: [] };
+  function markSelectedText(rects, tool) {
+    const strokes = rects.map(rect => sourceMarkStroke(rect, tool, markupColors.pen, markupSize));
+    if (strokes.length) updatePageMarkup({ ...pageMarkup, strokes: [...pageMarkup.strokes, ...strokes] }, true);
+    setSelectedQuote(''); setSelectedRects([]);
+  }
   function updatePageMarkup(next, immediate = false) {
     const targetDoc = docId;
     const targetPage = page;
@@ -786,7 +795,7 @@ export default function App({ account, onAccount }) {
     setSelectedRect(null);
     setEditingRegion(null);
     setRegionMode(false);
-    setLayout('split');
+    setLayout(window.matchMedia('(max-width: 600px)').matches ? 'doc' : 'split');
     setTimeout(() => {
       if (rect || quote)
         document.querySelector(".pdf-canvas-wrap")?.scrollIntoView({ block: "nearest" });
@@ -1231,9 +1240,10 @@ export default function App({ account, onAccount }) {
       setScreen('library');
       notify('请点击资料库中的“恢复备份”按钮并选择备份文件');
     } else {
-      assistantNavigate({ ...args, layout: ['region', 'pen', 'highlighter', 'eraser', 'sticky'].includes(feature) ? 'doc' : 'note' });
+      const sourceTool = markupStrokeTools.includes(feature) || feature === 'sticky';
+      assistantNavigate({ ...args, layout: sourceTool || feature === 'region' ? 'doc' : 'note' });
       if (feature === 'region') setRegionMode(true);
-      else if (['pen', 'highlighter', 'eraser', 'sticky'].includes(feature)) { setMarkupOpen(true); setMarkupTool(feature); }
+      else if (sourceTool) { setRegionMode(false); setMarkupOpen(true); setMarkupTool(feature); }
       else if (['undo', 'redo'].includes(feature)) {
         const state = await api('/state');
         const selected = args.noteId || state.notes.find(item => item.docId === targetDoc.id && item.page === targetPage && !item.deleted)?.id;
@@ -1640,9 +1650,16 @@ export default function App({ account, onAccount }) {
                     {[
                       ['pen', '画笔', <Paintbrush size={17} />],
                       ['highlighter', '荧光笔', <Highlighter size={17} />],
+                      ['underline', lineMarkupLabels.underline, <Underline size={17} />],
+                      ['wavy', lineMarkupLabels.wavy, <Waves size={17} />],
+                      ['strike', lineMarkupLabels.strike, <Strikethrough size={17} />],
                       ['eraser', '橡皮擦', <Eraser size={17} />],
                       ['sticky', '便利贴', <StickyNote size={17} />],
-                    ].map(([tool, label, icon]) => <button key={tool} type="button" className={markupTool === tool ? 'active' : ''} title={label} aria-label={label} aria-pressed={markupTool === tool} onClick={() => { setMarkupTool(markupTool === tool ? null : tool); setRegionMode(false); setSelectedRect(null); setEditingRegion(null); }}>{icon}</button>)}
+                    ].map(([tool, label, icon]) => <button key={tool} type="button" className={markupTool === tool ? 'active' : ''} title={isLineMarkup(tool) ? `${label}（拖选原文文字）` : label} aria-label={label} aria-pressed={markupTool === tool} onClick={() => {
+                      if (isLineMarkup(tool) && selectedQuote && selectedRects.length) markSelectedText(selectedRects, tool);
+                      setMarkupTool(markupTool === tool ? null : tool);
+                      setRegionMode(false); setSelectedRect(null); setEditingRegion(null);
+                    }}>{icon}</button>)}
                     {markupTool === 'sticky' && <div className="sticky-placement-switch" role="group" aria-label="便利贴放置方式">
                       <button type="button" className={stickyPlacement === 'single' ? 'active' : ''} aria-pressed={stickyPlacement === 'single'} onClick={() => setStickyPlacement('single')}>单个</button>
                       <button type="button" className={stickyPlacement === 'multiple' ? 'active' : ''} aria-pressed={stickyPlacement === 'multiple'} onClick={() => setStickyPlacement('multiple')}>批量</button>
@@ -1663,6 +1680,7 @@ export default function App({ account, onAccount }) {
                       page={page}
                       zoom={zoom}
                       onText={setSourcePage}
+                      onMarkText={markSelectedText}
                       onTextSelection={(selection) => {
                         if (!selection?.quote) { setSelectedQuote(''); setSelectedRects([]); return; }
                         setSelectedQuote(selection.quote);

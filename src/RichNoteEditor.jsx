@@ -1,10 +1,10 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { EditorContent, NodeViewWrapper, ReactNodeViewRenderer, useEditor } from '@tiptap/react';
-import { Node } from '@tiptap/core';
+import { Mark, Node } from '@tiptap/core';
 import { NodeSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import Placeholder from '@tiptap/extension-placeholder';
-import { AlignCenter, AlignLeft, AlignRight, Bold, ImagePlus, Italic, List, ListTree, PenLine, Sigma, Trash2, Type, X } from 'lucide-react';
+import { AlignCenter, AlignLeft, AlignRight, Bold, ImagePlus, Italic, List, ListTree, PenLine, Sigma, Strikethrough, Trash2, Type, Underline, Waves, X } from 'lucide-react';
 import { renderNoteFormula } from './noteFormula';
 import Drawing from './Drawing';
 import { blockToRich } from './richDocument';
@@ -69,7 +69,12 @@ const DrawingNode = Node.create({
   renderHTML({ node }) { return ['div', { 'data-rich-drawing': JSON.stringify(node.attrs) }]; },
   addNodeView() { return ReactNodeViewRenderer(DrawingView); },
 });
-const extensions = [StarterKit, Placeholder.configure({ placeholder: '在这里输入笔记内容…' }), FormulaNode, ImageNode, DrawingNode];
+const WavyUnderline = Mark.create({
+  name: 'wavy',
+  parseHTML() { return [{ tag: 'span[data-wavy-underline]' }]; },
+  renderHTML() { return ['span', { 'data-wavy-underline': '', style: 'text-decoration-line: underline; text-decoration-style: wavy;' }, 0]; },
+});
+const extensions = [StarterKit, WavyUnderline, Placeholder.configure({ placeholder: '在这里输入笔记内容…' }), FormulaNode, ImageNode, DrawingNode];
 
 export default function RichNoteEditor({ block, onChange, onInsertMindMap }) {
   const input = useRef(null);
@@ -173,6 +178,9 @@ export default function RichNoteEditor({ block, onChange, onInsertMindMap }) {
       <button type="button" title="文字" aria-label="文字" onClick={() => editor.chain().focus().setParagraph().run()}><Type size={17}/></button>
       <button type="button" title="加粗" aria-label="加粗" onClick={() => editor.chain().focus().toggleBold().run()}><Bold size={17}/></button>
       <button type="button" title="斜体" aria-label="斜体" onClick={() => editor.chain().focus().toggleItalic().run()}><Italic size={17}/></button>
+      <button type="button" title="下划线" aria-label="下划线" onClick={() => editor.chain().focus().toggleUnderline().run()}><Underline size={17}/></button>
+      <button type="button" title="波浪线" aria-label="波浪线" onClick={() => editor.chain().focus().toggleMark('wavy').run()}><Waves size={17}/></button>
+      <button type="button" title="删除线" aria-label="删除线" onClick={() => editor.chain().focus().toggleStrike().run()}><Strikethrough size={17}/></button>
       <button type="button" title="项目符号" aria-label="项目符号" onClick={() => editor.chain().focus().toggleBulletList().run()}><List size={17}/></button>
       <span className="rich-toolbar-divider"/>
       <button type="button" title="插入公式" aria-label="插入公式" onClick={insertFormula}><Sigma size={17}/></button>

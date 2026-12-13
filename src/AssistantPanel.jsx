@@ -14,7 +14,7 @@ import { localSourceCommand } from './assistantSource';
 import { openAssistantPdf } from './assistantPdf';
 import { modelOnline } from './offlineModel';
 import { offlineBackup } from './offlineStore';
-import { uploadNoteImage } from './noteImages';
+import { pastedImages, uploadNoteImage } from './noteImages';
 import './assistant.css';
 
 const examples = ['用荧光笔画出本文所有公式', '总结整篇资料，并添加一份复习笔记', '根据这篇论文制作思维导图', '在当前页放一张提醒复习的便利贴'];
@@ -57,6 +57,9 @@ export default function AssistantPanel({ open, onClose, accountId, models, model
   const end = useRef(null);
   const attachmentInput = useRef(null);
   const active = useRef(false);
+  const attachmentBusy = useRef(false);
+  const hasImage = attachments.some(item => item.type === 'image');
+  const answeringQuestion = canResume && !!suspended.current?.state?.waiting?.question;
 
   async function updateLearning(change) {
     const profile=await accessLearning(accountId,change);
@@ -102,12 +105,12 @@ export default function AssistantPanel({ open, onClose, accountId, models, model
   }
   async function send(event, resuming = false) {
     event.preventDefault();
-    if (active.current || uploading || externallyBusy) return;
-    const answering = canResume && !!suspended.current?.state?.waiting?.question;
+    if (active.current || attachmentBusy.current || externallyBusy) return;
+    const answering = answeringQuestion;
     const answer = answering ? input.trim() : '';
     if (answering && !answer) return setError('请填写对助手问题的回答');
     resuming = resuming || answering;
-    const command = resuming ? suspended.current?.command : input.trim();
+    const command = resuming ? suspended.current?.command : input.trim() || (hasImage ? '请读取我发送的图片，并说明图中的主要内容。' : '');
     if (!command || command.length > 4000) return setError('请输入1到4000字的指令');
     const remember=!resuming && !attachments.length && command.match(/^记住[：:]\s*([\s\S]+)$/);
     if (remember) {
@@ -131,9 +134,10 @@ export default function AssistantPanel({ open, onClose, accountId, models, model
     }
     const currentAttachments = resuming ? suspended.current.attachments : [...attachments];
     const usePlanner = !!(model && apiKey && modelOnline());
-    const local = !usePlanner && !currentAttachments.length && localSourceCommand(command,taskContext);
+    const local = !currentAttachments.length && localSourceCommand(command,taskContext);
     if (!local && !modelOnline()) return setError('智能助手需要联网，请联网后重试');
     if (!local && (!model || !apiKey)) return setError('请先选择并解锁一个模型连接');
+    if (currentAttachments.some(item => item.type === 'image') && !model?.vision) return setError('请切换到支持图片的模型，并在模型设置中启用图片处理。');
     active.current = true; setRunning(true); onRunningChange?.(true); setError(''); setInput('');
     const abort = new AbortController(); controller.current = abort;
     const progressId = crypto.randomUUID();
@@ -236,30 +240,42 @@ export default function AssistantPanel({ open, onClose, accountId, models, model
       active.current = false; setRunning(false); onRunningChange?.(false); setPending(null); controller.current = null; confirmation.current = null;
     }
   }
-  async function uploadFiles(event) {
-    const files = [...event.target.files]; event.target.value = '';
-    if (!files.length || active.current) return;
+  async function addAttachments(files, pasted = false) {
+    if (!files.length || active.current || attachmentBusy.current || externallyBusy) return;
+    attachmentBusy.current = true;
     setUploading(true); setError('');
     try {
       await flush();
       const added = [];
-      for (const file of files) {
+      for (const [index, file] of files.entries()) {
+        const name = pasted ? `剪贴板图片${files.length > 1 ? ` ${index + 1}` : ''}` : file.name;
         try {
           if (file.type.startsWith('image/')) {
             const { url } = await uploadNoteImage(file);
             const ref = url.startsWith('data:') ? `image:${crypto.randomUUID()}` : url;
-            images.current.set(ref, url); added.push({ name: file.name, type: 'image', source: ref });
+            images.current.set(ref, url); added.push({ name, type: 'image', source: ref });
           } else {
             const form = new FormData(); form.append('file', file);
             const doc = await api('/docs', { method: 'POST', body: form });
             added.push({ name: file.name, type: 'document', docId: doc.id, pages: doc.pages });
           }
-        } catch (failure) { emit(message('error', `${file.name}：${failure.message}`)); }
+        } catch (failure) { emit(message('error', `${name}：${failure.message}`)); }
       }
       setAttachments(old => [...old, ...added].slice(-20));
-      await reload();
+      if (added.some(item => item.type === 'document')) await reload();
     } catch (failure) { setError(failure.message); }
-    finally { setUploading(false); }
+    finally { attachmentBusy.current = false; setUploading(false); }
+  }
+  function uploadFiles(event) {
+    const files = Array.from(event.target.files);
+    event.target.value = '';
+    void addAttachments(files);
+  }
+  function pasteAttachments(event) {
+    const files = pastedImages(event.clipboardData);
+    if (!files.length) return;
+    event.preventDefault();
+    void addAttachments(files, true);
   }
   async function download(item) {
     try {
@@ -325,14 +341,14 @@ export default function AssistantPanel({ open, onClose, accountId, models, model
       <div ref={end}/>
     </div>
     <form className="assistant-composer" onSubmit={send}>
-      {!!attachments.length && <div className="assistant-attachments">{attachments.map((item, index) => <span className="assistant-attachment" key={index}>{item.name}<button type="button" aria-label={`移除附件${item.name}`} onClick={() => setAttachments(old => old.filter((_, position) => position !== index))}><X size={12}/></button></span>)}</div>}
+      {!!attachments.length && <div className="assistant-attachments">{attachments.map((item, index) => <span className="assistant-attachment" key={item.source || item.docId}>{item.type === 'image' && <img className="assistant-attachment-preview" src={images.current.get(item.source)} alt=""/>}{item.name}<button type="button" aria-label={`移除附件${item.name}`} onClick={() => setAttachments(old => old.filter((_, position) => position !== index))}><X size={12}/></button></span>)}</div>}
       {error && <p className="assistant-error" role="alert">{error}</p>}
       {canResume && !running && (suspended.current?.state?.waiting?.question ? <p>在下方回答，助手会接着执行。</p> : <button className="secondary-button" type="button" disabled={uploading || externallyBusy} onClick={event => send(event, true)}>继续任务</button>)}
       <label className="sr-only" htmlFor="assistant-command">给智能助手的指令</label>
-      <textarea id="assistant-command" value={input} maxLength={4000} disabled={running || uploading} placeholder="例如：把当前页的公式整理成笔记，再做一张思维导图" onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form.requestSubmit(); } }}/>
+      <textarea id="assistant-command" value={input} maxLength={4000} disabled={running} placeholder="输入指令，或直接粘贴图片" onPaste={pasteAttachments} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form.requestSubmit(); } }}/>
       <div className="assistant-composer-actions"><button className="secondary-button" type="button" disabled={running || uploading || externallyBusy} onClick={() => attachmentInput.current?.click()}><Paperclip size={16}/>{uploading ? '正在导入…' : '添加图片 / 导入资料'}</button>
         <input ref={attachmentInput} type="file" multiple hidden accept={window.YuanOfflineApp ? '.pdf,image/png,image/jpeg,image/gif,image/webp' : '.pdf,.doc,.docx,.ppt,.pptx,image/png,image/jpeg,image/gif,image/webp'} onChange={uploadFiles}/>
-        {running ? <button className="secondary-button" type="button" onClick={stop}><Square size={15}/>停止</button> : <button className="primary-button" disabled={!input.trim() || uploading || externallyBusy} type="submit"><Send size={15}/>发送</button>}
+        {running ? <button className="secondary-button" type="button" onClick={stop}><Square size={15}/>停止</button> : <button className="primary-button" disabled={(!input.trim() && (!hasImage || answeringQuestion)) || uploading || externallyBusy} type="submit"><Send size={15}/>发送</button>}
       </div>
     </form></>}
   </aside>;

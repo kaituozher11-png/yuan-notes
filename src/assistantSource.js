@@ -1,4 +1,4 @@
-import { emptyMarkup, validateMarkup } from '../server/markup.js';
+import { emptyMarkup, isLineMarkup, markupStrokeTools, sourceMarkStroke, validateMarkup } from '../server/markup.js';
 
 export function sourcePages(doc, args, current = {}) {
   if (args.pages !== undefined && args.page !== undefined) throw new Error('请只使用一种页码参数');
@@ -30,10 +30,11 @@ export function localSourceCommand(command,current) {
   if (formula) return formula;
   const text = command.trim().replace(/^(?:请帮我|请|帮我)/,'').replace(/[。！!]$/,'');
   const args = {docId:current.docId};
-  const quote = text.match(/^(高亮|标黄|给)(?:原文中|原文里的)?[“「]([^”」]{1,3000})[”」](画下划线|加下划线)?$/);
-  if (quote && (quote[1]==='给')===!!quote[3]) return {name:'mark_source',args:{...args,target:'text',quote:quote[2],tool:quote[3]?'pen':'highlighter'}};
-  const selection = text.match(/^(高亮|标黄|擦除|给)(?:当前)?(?:选区|选中的文字)(画下划线|加下划线)?$/);
-  if (selection && (selection[1]==='给')===!!selection[2]) return {name:'mark_source',args:{...args,target:'selection',tool:selection[2]?'pen':selection[1]==='擦除'?'eraser':'highlighter'}};
+  const lineTypes = { 下划线:'underline', 波浪线:'wavy', 删除线:'strike' };
+  const quote = text.match(/^(高亮|标黄|给)(?:原文中|原文里的)?[“「]([^”」]{1,3000})[”」](?:[画加](下划线|波浪线|删除线))?$/);
+  if (quote && (quote[1]==='给')===!!quote[3]) return {name:'mark_source',args:{...args,target:'text',quote:quote[2],tool:lineTypes[quote[3]] || 'highlighter'}};
+  const selection = text.match(/^(高亮|标黄|擦除|给)(?:当前)?(?:选区|选中的文字)(?:[画加](下划线|波浪线|删除线))?$/);
+  if (selection && (selection[1]==='给')===!!selection[2]) return {name:'mark_source',args:{...args,target:'selection',tool:lineTypes[selection[2]] || (selection[1]==='擦除'?'eraser':'highlighter')}};
   const sticky = text.match(/^(?:在)?(本页|当前页|第\s*\d+\s*页)(?:上)?(?:添加|加|放|贴|写)(?:一张|一个|个)?便利贴[，,：:\s]*(?:内容是|写上|写着|提醒我)?[“「]([^”」]{1,2000})[”」]$/);
   if (sticky) return {name:'edit_markup',args:{...args,action:'add_sticky',page:/^第/.test(sticky[1])?Number(sticky[1].match(/\d+/)[0]):current.page,sticky:{text:sticky[2]}}};
   const edit = text.match(/^(隐藏|展开|清除|撤销)(本页|当前页|全文|整篇|第\s*\d+\s*页)(?:的)?(?:全部|所有)?(便利贴|笔迹|上一笔)$/);
@@ -57,11 +58,6 @@ function selectedRects(current,doc,page) {
 }
 
 const overlap = (a,b) => a.x<b.x+b.width && b.x<a.x+a.width && a.y<b.y+b.height && b.y<a.y+a.height;
-const asStroke = (rect,tool,color,size) => {
-  const y = rect.y + rect.height * (tool === 'pen' ? .95 : .5);
-  return {tool,color,size,points:[[rect.x,y],[Math.min(1,rect.x+rect.width),y]],...(tool==='pen' ? {} : {rect})};
-};
-
 export function sourceTargetTask(name,args,doc,env) {
   const current = env.current ?? {};
   const target = args.target;
@@ -71,9 +67,9 @@ export function sourceTargetTask(name,args,doc,env) {
   const pages = sourcePages(doc, target==='selection' && !args.pages && args.page===undefined ? {...args,scope:'selection'} : args, current);
   const restrict = target==='selection' || scope==='selection';
   if (restrict) pages.forEach(p=>selectedRects(current,doc,p));
-  const tool = args.tool ?? 'highlighter', color = args.color ?? (tool==='pen' ? '#d64545' : '#e4c13d');
-  if (!['highlighter','pen','eraser'].includes(tool) || !/^#[a-f\d]{6}$/i.test(color)) throw new Error('标记工具或颜色无效');
-  const size = args.size ?? (tool==='eraser' ? 22 : tool==='pen' ? 2 : 14);
+  const tool = args.tool ?? 'highlighter', color = args.color ?? (tool==='highlighter' ? '#e4c13d' : '#d64545');
+  if (!markupStrokeTools.includes(tool) || !/^#[a-f\d]{6}$/i.test(color)) throw new Error('标记工具或颜色无效');
+  const size = args.size ?? (isLineMarkup(tool) ? 3 : tool==='eraser' ? 22 : tool==='pen' ? 2 : 14);
   if (!Number.isFinite(size) || size<1 || size>40) throw new Error('粗细须在1到40之间');
   const locate = name==='locate_source';
   const range = pages.length===doc.pages ? '整份资料' : '第'+pages.join('、')+'页';
@@ -112,7 +108,7 @@ export function sourceTargetTask(name,args,doc,env) {
           else {
             stage = 'save';
             const rects = targets.flatMap(t=>t.rects);
-            const strokes = rects.map(r=>asStroke(r,tool,color,size));
+            const strokes = rects.map(rect=>sourceMarkStroke(rect,tool,color,size));
             const response = await env.api('/docs/'+doc.id+'/pages/'+page+'/markup',{method:'PATCH',body:JSON.stringify({strokes})});
             if (!Number.isInteger(response?.added) || response.added<0 || response.added>strokes.length) throw new Error('未收到有效的标记保存回执，请刷新检查');
             result.added += response.added;
@@ -142,7 +138,7 @@ export function sourceMarkReply(r) {
 export function editMarkupTask(args,doc,env) {
   const pages = sourcePages(doc,args,env.current);
   const action = args.action, bulk = ['clear_strokes','hide_stickies','show_stickies'].includes(action);
-  if (args.strokeTool!==undefined && (action!=='clear_strokes' || !['pen','highlighter','eraser'].includes(args.strokeTool))) throw new Error('请指定要清除的笔迹类型');
+  if (args.strokeTool!==undefined && (action!=='clear_strokes' || !markupStrokeTools.includes(args.strokeTool))) throw new Error('请指定要清除的笔迹类型');
   if (!bulk && pages.length!==1) throw new Error('该操作需要一个具体落点，请指定一页');
   const allowed = ['draw','undo_stroke','clear_strokes','add_sticky','edit_sticky','remove_sticky','hide_stickies','show_stickies'];
   if (!allowed.includes(action)) throw new Error('未知原文操作');

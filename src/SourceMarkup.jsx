@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { EyeOff, Trash2 } from 'lucide-react';
+import { isLineMarkup } from '../server/markup.js';
 
 const emptyMarkup = { strokes: [], stickies: [] };
 const clamp = (value) => Math.max(0, Math.min(1, value));
@@ -48,7 +49,7 @@ export default function SourceMarkup({ value, onChange, tool, color, size, showS
       if (!points.length) continue;
       context.globalCompositeOperation = stroke.tool === 'eraser' ? 'destination-out' : 'source-over';
       context.globalAlpha = stroke.tool === 'highlighter' ? .38 : 1;
-      if (stroke.rect) {
+      if (stroke.rect && !isLineMarkup(stroke.tool)) {
         const { x,y,width,height } = stroke.rect;
         context.fillStyle = stroke.color;
         context.fillRect(x*dimensions.width,y*dimensions.height,width*dimensions.width,height*dimensions.height);
@@ -59,6 +60,32 @@ export default function SourceMarkup({ value, onChange, tool, color, size, showS
       context.lineCap = 'round';
       context.lineJoin = 'round';
       context.beginPath();
+      if (isLineMarkup(stroke.tool)) {
+        const [start, end] = [points[0], points.at(-1)];
+        const left = Math.min(start[0], end[0]) * dimensions.width;
+        const right = Math.max(start[0], end[0]) * dimensions.width;
+        const textHeight = stroke.rect?.height * dimensions.height;
+        // Scale text decorations with the displayed type, including old Agent
+        // annotations whose stored size was the highlighter default (14).
+        const weight = Math.max(1, Math.min(10, stroke.size));
+        if (textHeight) context.lineWidth = Math.max(.8, Math.min(3, textHeight * (.052 + .005 * weight)));
+        const amplitude = textHeight ? Math.max(.8, Math.min(3.2, textHeight * .085)) : Math.max(2, stroke.size * .75);
+        const y = textHeight
+          ? stroke.rect.y * dimensions.height + textHeight * (stroke.tool === 'strike' ? .52 : .94) + (stroke.tool === 'wavy' ? amplitude : 0)
+          : start[1] * dimensions.height;
+        context.moveTo(left, y);
+        if (stroke.tool === 'wavy') {
+          const halfWave = textHeight ? amplitude * 2.6 : Math.max(3.5, amplitude * 2);
+          let direction = 1;
+          for (let x = left; x < right; x += halfWave) {
+            const endX = Math.min(x + halfWave, right);
+            context.quadraticCurveTo((x + endX) / 2, y + direction * 2 * amplitude * (endX - x) / halfWave, endX, y);
+            direction *= -1;
+          }
+        } else context.lineTo(right, y);
+        context.stroke();
+        continue;
+      }
       context.moveTo(points[0][0] * dimensions.width, points[0][1] * dimensions.height);
       for (const point of points.slice(1)) context.lineTo(point[0] * dimensions.width, point[1] * dimensions.height);
       if (points.length === 1) context.lineTo(points[0][0] * dimensions.width + .01, points[0][1] * dimensions.height + .01);
@@ -183,7 +210,7 @@ export default function SourceMarkup({ value, onChange, tool, color, size, showS
     else setOpenedStickyId(sticky.id);
   }
   return <div ref={root} className="source-markup-layer">
-    <canvas ref={canvas} className={`source-ink ${tool ? 'active' : ''}`} data-tool={tool || ''} aria-label="原文标记区域" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} />
+    <canvas ref={canvas} className={`source-ink ${tool && !isLineMarkup(tool) ? 'active' : ''}`} data-tool={tool || ''} aria-label="原文标记区域" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} />
     {markup.current.stickies.map((sticky, index) => {
       const visible = openedStickyId === sticky.id || (showStickies && !sticky.collapsed);
       if (!visible) return <button

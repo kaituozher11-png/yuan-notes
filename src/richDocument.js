@@ -1,6 +1,53 @@
 const paragraph = (content = []) => ({ type: 'paragraph', ...(content.length ? { content } : {}) });
 const text = (value) => value ? { type: 'text', text: value } : null;
 
+export function formatRichQuote(doc, quote, mark, remove = false) {
+  if (!quote) return { rich: doc, matches: 0 };
+  let matches = 0;
+  function visit(node) {
+    if (!node.content || node.type === 'codeBlock') return node;
+    const content = [];
+    for (let index = 0; index < node.content.length;) {
+      const child = node.content[index];
+      if (child.type !== 'text') {
+        content.push(visit(child));
+        index++;
+        continue;
+      }
+      const run = [];
+      while (node.content[index]?.type === 'text') run.push(node.content[index++]);
+      const joined = run.map(part => part.text).join('');
+      const ranges = [];
+      for (let start = joined.indexOf(quote); start !== -1; start = joined.indexOf(quote, start + quote.length)) {
+        ranges.push([start, start + quote.length]);
+      }
+      matches += ranges.length;
+      let offset = 0;
+      for (const part of run) {
+        const end = offset + part.text.length;
+        let cursor = offset;
+        for (const [start, finish] of ranges) {
+          if (finish <= offset) continue;
+          if (start >= end) break;
+          const from = Math.max(start, offset), to = Math.min(finish, end);
+          if (cursor < from) content.push({ ...part, text: part.text.slice(cursor - offset, from - offset) });
+          const marks = (part.marks || []).filter(item => item.type !== mark);
+          if (!remove) marks.push({ type: mark });
+          const formatted = { ...part, text: part.text.slice(from - offset, to - offset) };
+          if (marks.length) formatted.marks = marks;
+          else delete formatted.marks;
+          content.push(formatted);
+          cursor = to;
+        }
+        if (cursor < end) content.push(cursor === offset ? part : { ...part, text: part.text.slice(cursor - offset) });
+        offset = end;
+      }
+    }
+    return { ...node, content };
+  }
+  return { rich: visit(doc), matches };
+}
+
 export function normalizeRichDocument(doc) {
   if (doc?.type !== 'doc') return doc;
   const content = [];

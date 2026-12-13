@@ -14,3 +14,4 @@
 .assistant-learning li > div { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
 .assistant-learning li button { color: #286f70; background: none; border: none; padding: 4px 0; }
 .assistant-learning [role="alert"] { color: #9c463a; }
+.assistant-attachment-preview{width:30px;height:24px;object-fit:contain;border-radius:3px;flex:none}

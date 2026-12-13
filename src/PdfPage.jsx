@@ -6,19 +6,21 @@ import { buildSourcePage } from './sourceLayout';
 import { moveRegionRect, resizeRegionRect } from './regionRect';
 import { nearestTextRun, selectionColumnBounds, selectVisibleText } from './pdfTextSelection';
 import SourceMarkup from './SourceMarkup';
+import { isLineMarkup } from '../server/markup.js';
 import { offlinePdf } from './offlineStore';
 import { pdfDocumentOptions } from './pdfAssets';
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
 const handles = { nw: '左上角', n: '上边', ne: '右上角', e: '右边', se: '右下角', s: '下边', sw: '左下角', w: '左边' };
 
-export default function PdfPage({ docId, page, zoom, onText, onTextSelection, selectedQuote, regionMode, onRegion, selectedRect, onSelectedRectChange, highlightRect, links = [], onAnnotationHover, onAnnotationLeave, onAnnotationClick, markup, onMarkupChange, markupTool, markupColor, markupSize, showStickies, onStickyPlaced, onCopyResult }) {
+export default function PdfPage({ docId, page, zoom, onText, onTextSelection, onMarkText, selectedQuote, regionMode, onRegion, selectedRect, onSelectedRectChange, highlightRect, links = [], onAnnotationHover, onAnnotationLeave, onAnnotationClick, markup, onMarkupChange, markupTool, markupColor, markupSize, showStickies, onStickyPlaced, onCopyResult }) {
   const canvas = useRef(null);
   const layer = useRef(null);
   const area = useRef(null);
   const editing = useRef(null);
   const textDrag = useRef(null);
   const selectedText = useRef('');
+  const markingText = isLineMarkup(markupTool);
   const [status, setStatus] = useState('正在打开原文…');
   const [available, setAvailable] = useState(0);
   const [displayScale, setDisplayScale] = useState(1);
@@ -83,24 +85,26 @@ export default function PdfPage({ docId, page, zoom, onText, onTextSelection, se
     const nearest = nearestTextRun(runs, x, y, bounds);
     if (!nearest) return null;
     const { id, rect } = nearest.run;
-    const caret = document.caretRangeFromPoint(Math.max(rect.left + .5, Math.min(x, rect.right - .5)), rect.top + rect.height / 2);
+    const caretX = Math.max(rect.left + .5, Math.min(x, rect.right - .5));
+    const caretY = rect.top + rect.height / 2;
+    const caret = document.caretPositionFromPoint?.(caretX, caretY) ?? document.caretRangeFromPoint?.(caretX, caretY);
+    const node = caret?.offsetNode ?? caret?.startContainer;
     return {
       id,
-      offset: caret && id.contains(caret.startContainer)
-        ? caret.startOffset : x < (rect.left + rect.right) / 2 ? 0 : id.firstChild.length,
+      offset: node === id.firstChild ? (caret.offset ?? caret.startOffset) : x < (rect.left + rect.right) / 2 ? 0 : id.firstChild.length,
       dx: nearest.dx,
       dy: nearest.dy,
     };
   }
   function textDown(event) {
-    if (!['mouse', 'pen'].includes(event.pointerType) || event.button !== 0) return;
+    if ((!markingText && !['mouse', 'pen'].includes(event.pointerType)) || !event.isPrimary || event.button !== 0) return;
     const pageRect = layer.current.getBoundingClientRect();
     const full = { left: pageRect.left, right: pageRect.right };
     const runs = [...layer.current.querySelectorAll('span')].filter((span) => span.firstChild?.nodeType === Node.TEXT_NODE).map((span) => ({
       id: span, text: span.textContent, rect: span.getBoundingClientRect(),
     }));
     const anchor = textPosition(event.clientX, event.clientY, full, runs);
-    if (!anchor || anchor.dx > 20 || anchor.dy > 12) return;
+    if (!anchor || anchor.dx > (markingText ? 2 : 20) || anchor.dy > (markingText ? 2 : 12)) return;
     const bounds = selectionColumnBounds(pageRect, anchor.id.getBoundingClientRect(), runs);
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -109,10 +113,10 @@ export default function PdfPage({ docId, page, zoom, onText, onTextSelection, se
     selectedText.current = '';
     setTextRects([]);
     setCopyAnchor(null);
-    textDrag.current = { anchor, bounds, runs, selection: null };
+    textDrag.current = { anchor, bounds, runs, selection: null, tool: markupTool, pointerId: event.pointerId };
   }
   function textMove(event) {
-    if (!textDrag.current) return;
+    if (textDrag.current?.pointerId !== event.pointerId) return;
     const { anchor, bounds, runs } = textDrag.current;
     const x = Math.max(bounds.left + 1, Math.min(event.clientX, bounds.right - 1));
     const position = textPosition(x, event.clientY, bounds, runs);
@@ -135,11 +139,18 @@ export default function PdfPage({ docId, page, zoom, onText, onTextSelection, se
     setTextRects(rects);
   }
   function textUp(event) {
-    if (!textDrag.current) return;
+    if (textDrag.current?.pointerId !== event.pointerId) return;
+    if (textDrag.current.tool !== markupTool) { textCancel(event); return; }
     textMove(event);
     const selection = textDrag.current.selection;
     textDrag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    if (markingText) {
+      if (selection?.quote && selection.rects.length) onMarkText(selection.rects, markupTool);
+      selectedText.current = '';
+      setTextRects([]); setCopyAnchor(null);
+      return;
+    }
     onTextSelection?.(selection);
     if (selection?.quote) {
       const pageRect = layer.current.getBoundingClientRect();
@@ -225,7 +236,7 @@ export default function PdfPage({ docId, page, zoom, onText, onTextSelection, se
   return <div className="pdf-canvas-wrap" style={{ '--total-scale-factor': displayScale }} onMouseMove={hover} onMouseLeave={onAnnotationLeave}>
     {status && <div className="pdf-status">{status}</div>}
     <canvas ref={canvas} aria-label={`原文第 ${page} 页`} />
-    <div ref={layer} className="pdf-text-layer textLayer" tabIndex={0} onPointerDown={textDown} onPointerMove={textMove} onPointerUp={textUp} onPointerCancel={textCancel} onCopy={(event) => { if (selectedText.current) { event.clipboardData.setData('text/plain', selectedText.current); event.preventDefault(); onCopyResult?.(true); } }} />
+    <div ref={layer} className={`pdf-text-layer textLayer ${markingText ? 'marking-text' : ''}`} tabIndex={0} onPointerDown={textDown} onPointerMove={textMove} onPointerUp={textUp} onPointerCancel={textCancel} onCopy={(event) => { if (selectedText.current) { event.clipboardData.setData('text/plain', selectedText.current); event.preventDefault(); onCopyResult?.(true); } }} />
     <div className="pdf-text-selection">{textRects.map((region, index) => <div key={index} style={{ left: `${region.x * 100}%`, top: `${region.y * 100}%`, width: `${region.width * 100}%`, height: `${region.height * 100}%` }} />)}</div>
     {copyAnchor && selectedText.current && <button type="button" className="pdf-copy-selection" style={{ left: copyAnchor.x, top: copyAnchor.y }} onMouseDown={(event) => event.preventDefault()} onClick={copySelectedText} title="复制选中的原文文字"><Copy size={14} />复制</button>}
     <div className="pdf-annotation-markers">{links.map((link) => {
