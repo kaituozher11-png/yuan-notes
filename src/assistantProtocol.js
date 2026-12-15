@@ -53,7 +53,7 @@ export const assistantTools = {
 
   configure_mindmap:'扩展导图画布、整理布局。参数 {noteId,blockId,layout?:"balanced|right|down|grid",width?:1200到32000,height?:700到32000,expand?:true,expandAll?:true,beautify?:true}。balanced 为两侧紧凑布局；beautify 整理默认配色、字号和布局。布局和美化前需确认，保留已有文字、节点和连线，不擅自重写知识内容。',
 
-  edit_mindmap:'局部修改已有导图。先 read_note 获取真实 noteId、blockId 和对象编号。参数 {noteId,blockId,nodes?:[{id,text?,x?,y?,shape?,width?,fontSize?,fill?,textColor?,color?,bold?,collapsed?}],edges?:[{id,from?,to?,text?,style?,color?,width?,arrow?,dashed?,fromSide?,toSide?,bend?}],textBoxes?:[{id,text?,x?,y?,width?,fontSize?,angle?,fill?,textColor?,bold?,border?}],removeNodes?:[编号],removeEdges?:[编号],removeTextBoxes?:[编号]}。已有编号只改提供的字段。新节点须给 text，新连线须给 from/to，文本框可省略坐标由软件放置，angle 单位为度。每次工具调用各数组最多 100 项，可分批添加连线。每图最多 500 个节点和 500 个文本框，连线没有固定数量上限。删除节点会删除相关线，至少保留一个节点。操作前需确认。',
+  edit_mindmap:'局部修改已有导图。先 read_note 获取真实 noteId、blockId 和对象编号。参数 {noteId,blockId,nodes?:[{id,text?,x?,y?,shape?,width?,fontSize?,fill?,textColor?,color?,bold?,collapsed?}],edges?:[{id,from?,to?,text?,style?,color?,width?,fontSize?,arrow?,dashed?,fromSide?,toSide?,bend?}],textBoxes?:[{id,text?,x?,y?,width?,height?,fontSize?,angle?,fill?,textColor?,bold?,border?}],removeNodes?:[编号],removeEdges?:[编号],removeTextBoxes?:[编号]}。已有编号只改提供的字段。新节点须给 text，新连线须给 from/to，文本框可省略坐标由软件放置。文本框宽 86–640、高 32–1200 像素，实际高度至少能显示文字，angle 单位为度，border:false 隐藏边框。fontSize 范围为 12–28。每次工具调用各数组最多 100 项，可分批添加连线。每图最多 500 个节点和 500 个文本框，连线没有固定数量上限。删除节点会删除相关线，至少保留一个节点。操作前需确认。',
 
   export_mindmap:'导出一张完整导图，含折叠分支。参数 {noteId,blockId,format:"svg|png|json"}。提供下载按钮，json 可重新导入。导出不是修改，不需要确认。',
 

@@ -6,10 +6,13 @@ export const MAX_MAP_SIZE = 32000;
 export const NODE_WIDTH = 160;
 export const NODE_HEIGHT = 54;
 export const MAX_TEXT_BOXES = 500;
+export const TEXT_BOX_WIDTH = [86, 640];
+export const TEXT_BOX_HEIGHT = [32, 1200];
+export const MAP_FONT_SIZE = [12, 28];
 export const SHAPES = ['rectangle', 'square', 'circle', 'ellipse', 'diamond'];
 const finite = (n, fallback) => Number.isFinite(n) ? n : fallback;
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
-export const nodeFontSize = node => clamp(finite(node.fontSize, 15), 12, 28);
+export const nodeFontSize = node => clamp(finite(node.fontSize, 15), ...MAP_FONT_SIZE);
 
 // Deterministic wrapping is shared by the editor, exports and Agent.
 export function wrapMapText(text, width, fontSize = 15) {
@@ -46,10 +49,34 @@ export function textBoxAngle(angle) {
 }
 
 export function textBoxMetrics(box) {
-  const width = clamp(finite(box.width, 200), 86, 640);
+  const width = clamp(finite(box.width, 200), ...TEXT_BOX_WIDTH);
   const font = nodeFontSize(box);
   const lines = wrapMapText(box.text, width - 24, font);
-  return { width, height: Math.ceil(lines.length * font * 1.35 + 24), font, lines };
+  const minHeight = Math.ceil(lines.length * font * 1.35 + 24);
+  const height = Math.max(minHeight, clamp(finite(box.height, 0), ...TEXT_BOX_HEIGHT));
+  return { width, height, minHeight, font, lines };
+}
+
+export function resizeMapTextBox(box, horizontal, vertical, dx, dy) {
+  const { width, height } = textBoxMetrics(box);
+  const angle = textBoxAngle(box.angle) * Math.PI / 180;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  const localX = dx * cos + dy * sin, localY = -dx * sin + dy * cos;
+  const nextWidth = clamp(Math.round(width + horizontal * localX), ...TEXT_BOX_WIDTH);
+  const { minHeight } = textBoxMetrics({ ...box, width: nextWidth });
+  const requestedHeight = clamp(Math.round(height + vertical * localY), ...TEXT_BOX_HEIGHT);
+  const nextHeight = Math.max(minHeight, requestedHeight);
+  const shiftX = horizontal * (nextWidth - width) / 2, shiftY = vertical * (nextHeight - height) / 2;
+  return { ...box, width: nextWidth, height: requestedHeight,
+    x: box.x + (width - nextWidth) / 2 + shiftX * cos - shiftY * sin,
+    y: box.y + (height - nextHeight) / 2 + shiftX * sin + shiftY * cos };
+}
+
+export function edgeLabelMetrics(edge) {
+  const font = clamp(finite(edge.fontSize, 13), ...MAP_FONT_SIZE);
+  const lineHeight = font * 1.3;
+  const lines = wrapMapText(edge.text, 200, font);
+  return { font, lineHeight, lines, height: lines.length * lineHeight + 10 };
 }
 
 export function textBoxBounds(box) {
@@ -94,7 +121,8 @@ export function normalizeMap(value) {
     .filter(box => typeof box?.id === 'string' && box.id && !ids.has(box.id) && ids.add(box.id))
     .slice(0, MAX_TEXT_BOXES)
     .map(box => positionedTextBox({ ...box, text: typeof box.text === 'string' ? box.text.slice(0, 1000) : '',
-      x: finite(box.x, 40), y: finite(box.y, 40), width: clamp(finite(box.width, 200), 86, 640),
+      x: finite(box.x, 40), y: finite(box.y, 40), width: clamp(finite(box.width, 200), ...TEXT_BOX_WIDTH),
+      ...(Number.isFinite(box.height) ? { height: clamp(box.height, ...TEXT_BOX_HEIGHT) } : {}),
       fontSize: nodeFontSize(box), angle: textBoxAngle(box.angle) }));
   return { nodes, edges, textBoxes, ...mapDimensions({ nodes, textBoxes, width: value?.width, height: value?.height }) };
 }
@@ -306,7 +334,7 @@ export function mapExportBounds(map) {
       top = Math.min(top, point.y - 30); bottom = Math.max(bottom, point.y + 30);
     }
     if (!edge.text) continue;
-    const halfHeight = (wrapMapText(edge.text, 200, 13).length * 17 + 10) / 2;
+    const halfHeight = edgeLabelMetrics(edge).height / 2;
     left = Math.min(left, label.x - 120); right = Math.max(right, label.x + 120);
     top = Math.min(top, label.y - halfHeight - 12); bottom = Math.max(bottom, label.y + halfHeight + 12);
   }
@@ -331,6 +359,7 @@ export function parseMindMapFile(text) {
     if (!validRouting(edge)) throw new Error('连接线的端点或转弯位置无效');
     edgeIds.add(edge.id);
     if (edge.style !== undefined && !['curve', 'straight', 'elbow'].includes(edge.style) || edge.width !== undefined && (!Number.isFinite(edge.width) || edge.width < 1 || edge.width > 8) || edge.color !== undefined && !/^#[0-9a-f]{6}$/i.test(edge.color)) throw new Error('连接线样式无效');
+    if (edge.fontSize !== undefined && (!Number.isFinite(edge.fontSize) || edge.fontSize < MAP_FONT_SIZE[0] || edge.fontSize > MAP_FONT_SIZE[1])) throw new Error('连线字号无效');
     for (const key of ['arrow', 'dashed']) if (edge[key] !== undefined && typeof edge[key] !== 'boolean') throw new Error('连接线箭头或虚线标记无效');
   }
   if (value.textBoxes !== undefined) validateMapTextBoxes(value.textBoxes, ids);
@@ -345,8 +374,8 @@ export function validateMapTextBoxes(boxes, ids, checkPosition = true) {
         typeof box.text !== 'string' || box.text.length > 1000 || !Number.isFinite(box.x) || !Number.isFinite(box.y)) {
       throw new Error('文本框编号、内容或位置无效');
     }
-    for (const [key, min, max] of [['width', 86, 640], ['fontSize', 12, 28]]) {
-      if (box[key] !== undefined && (!Number.isFinite(box[key]) || box[key] < min || box[key] > max)) throw new Error('文本框宽度或字号无效');
+    for (const [key, [min, max]] of [['width', TEXT_BOX_WIDTH], ['height', TEXT_BOX_HEIGHT], ['fontSize', MAP_FONT_SIZE]]) {
+      if (box[key] !== undefined && (!Number.isFinite(box[key]) || box[key] < min || box[key] > max)) throw new Error('文本框尺寸或字号无效');
     }
     if (box.angle !== undefined && !Number.isFinite(box.angle) ||
         ['fill', 'textColor'].some(key => box[key] !== undefined && !/^#[0-9a-f]{6}$/i.test(box[key])) ||

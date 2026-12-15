@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link2, Maximize2, Minimize2, Trash2, X, Plus, Minus, Undo2, Redo2, Copy, Hand, Scan, Download, Upload, Search, Type } from 'lucide-react';
-import { autoLayout, connectNodes, fitMapView, hasMapOverlaps, mapBounds, moveMapItems, MAX_MAP_SIZE, MAX_TEXT_BOXES, newMapTextBox, newNode, nodeSize, normalizeMap, SHAPES, styleMindMap, textBoxAngle, textBoxBounds, textBoxMetrics, visibleMap } from './mindMapModel';
+import { autoLayout, connectNodes, fitMapView, hasMapOverlaps, MAP_FONT_SIZE, mapBounds, moveMapItems, MAX_MAP_SIZE, MAX_TEXT_BOXES, newMapTextBox, newNode, nodeSize, normalizeMap, resizeMapTextBox, SHAPES, styleMindMap, TEXT_BOX_HEIGHT, TEXT_BOX_WIDTH, textBoxAngle, textBoxBounds, textBoxMetrics, visibleMap } from './mindMapModel';
 import { connectorGeometry, portPoint, SIDES } from './mapConnectors';
 import { MapElements } from './MindMapSvg';
 import './mindMap.css';
@@ -13,6 +13,20 @@ const styles = { curve: '曲线', straight: '直线', elbow: '折线' };
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const id = () => crypto.randomUUID();
 const dragShape = 'application/x-yingxing-map-shape';
+
+function MapNumberField({ label, name, value, range, onChange }) {
+  const [min, max] = range;
+  return <label>{label}<input key={value} type="number" aria-label={name} min={min} max={max} defaultValue={value}
+    onBlur={event => {
+      const entered = event.currentTarget.valueAsNumber;
+      const next = Number.isFinite(entered) ? clamp(Math.round(entered), min, max) : value;
+      event.currentTarget.value = next === value ? value : onChange(next) ?? next;
+    }}
+    onKeyDown={event => {
+      if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); }
+      if (event.key === 'Escape') { event.stopPropagation(); event.currentTarget.value = value; event.currentTarget.blur(); }
+    }}/></label>;
+}
 
 export default function MindMap({ value, onChange }) {
   const map = useMemo(() => { const next = normalizeMap(value); if (!next.nodes.length) next.nodes = initial; return next; }, [value]);
@@ -70,6 +84,7 @@ export default function MindMap({ value, onChange }) {
   current.current = { map, onChange, zoom };
   const chosen = map.nodes.find(node => node.id === selection[0]);
   const chosenBox = map.textBoxes.find(box => box.id === selection[0]);
+  const chosenBoxSize = chosenBox && textBoxMetrics(chosenBox);
   const chosenEdge = map.edges.find(edge => edge.id === selectedEdge);
   const overlaps = useMemo(() => hasMapOverlaps(map.nodes), [map.nodes]);
 
@@ -276,7 +291,7 @@ export default function MindMap({ value, onChange }) {
       const start = coordinate(event);
       capture(event, { type: 'area', start });
       setArea({ ...start, width: 0, height: 0 });
-    } else capture(event, { type: 'pan', left: viewport.current.scrollLeft, top: viewport.current.scrollTop });
+    } else capture(event, { type: 'pan', left: viewport.current.scrollLeft, top: viewport.current.scrollTop, clearSelection: !hand && event.button === 0 });
   }
   function linkTarget(state, point) {
     const movingStart = state.end === 'from';
@@ -353,12 +368,17 @@ export default function MindMap({ value, onChange }) {
         y: clamp(point.y - state.center.y, -MAX_MAP_SIZE, MAX_MAP_SIZE) };
       state.next = { ...state.before, edges: state.before.edges.map(edge => edge.id === state.edge.id ? { ...edge, bend } : edge) };
       setDraft(state.next);
-    } else if (state.type === 'rotate') {
-      const delta = (Math.atan2(point.y - state.center.y, point.x - state.center.x) - state.startAngle) * 180 / Math.PI;
-      const degrees = state.box.angle + delta;
-      const angle = textBoxAngle(event.shiftKey ? Math.round(degrees / 15) * 15 : degrees);
+    } else if (state.type === 'rotate' || state.type === 'resize') {
+      let changedBox;
+      if (state.type === 'resize') {
+        changedBox = resizeMapTextBox(state.box, state.horizontal, state.vertical, dx / zoom, dy / zoom);
+      } else {
+        const delta = (Math.atan2(point.y - state.center.y, point.x - state.center.x) - state.startAngle) * 180 / Math.PI;
+        const degrees = state.box.angle + delta;
+        changedBox = { ...state.box, angle: textBoxAngle(event.shiftKey ? Math.round(degrees / 15) * 15 : degrees) };
+      }
       state.next = normalizeMap({ ...state.before, textBoxes: state.before.textBoxes.map(box =>
-        box.id === state.box.id ? { ...box, angle } : box) });
+        box.id === state.box.id ? changedBox : box) });
       setDraft(state.next);
     } else setPreview(linkTarget(state, point));
   }
@@ -378,6 +398,10 @@ export default function MindMap({ value, onChange }) {
     if (event.type !== 'pointerup') { cancelGesture(); return; }
     move(event);
     if (state.next) save(state.next, true, state.shift);
+    if (state.type === 'pan' && !state.moved && state.clearSelection) {
+      setSelection([]);
+      setSelectedEdge(null);
+    }
     if (state.area) {
       const box = state.area;
       setSelectedEdge(null);
@@ -488,6 +512,7 @@ export default function MindMap({ value, onChange }) {
         <button type="button" onClick={() => changeEdge({ fromSide: 'auto', toSide: 'auto', bend: undefined })}>恢复自动走线</button>
         <button type="button" onClick={() => changeEdge({ from: chosenEdge.to, to: chosenEdge.from, fromSide: chosenEdge.toSide, toSide: chosenEdge.fromSide })}>反向</button>
         <label>连线文字<input aria-label="连线文字" maxLength={300} value={chosenEdge.text || ''} onChange={event => changeEdge({ text: event.target.value })}/></label>
+        <MapNumberField key={chosenEdge.id} label="字号" name="连线字号" value={chosenEdge.fontSize ?? 13} range={MAP_FONT_SIZE} onChange={fontSize => changeEdge({ fontSize })}/>
         <label>线条<select aria-label="连接线样式" value={chosenEdge.style || 'curve'} onChange={event => changeEdge({ style: event.target.value })}>{Object.entries(styles).map(([key, name]) => <option key={key} value={key}>{name}</option>)}</select></label>
         <label>颜色<input type="color" aria-label="连接线颜色" value={chosenEdge.color || '#618e90'} onChange={event => changeEdge({ color: event.target.value })}/></label>
         <label>粗细<input type="range" aria-label="连接线粗细" min="1" max="8" value={chosenEdge.width || 2} onChange={event => changeEdge({ width: Number(event.target.value) })}/></label>
@@ -500,18 +525,26 @@ export default function MindMap({ value, onChange }) {
             if (Number.isFinite(angle)) changeTextBox({ angle: textBoxAngle(angle) });
             event.currentTarget.value = Number.isFinite(angle) ? textBoxAngle(angle) : chosenBox.angle;
           }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } }}/><span>°</span></label>
-        <label>宽度<input type="number" aria-label="文本框宽度" min={86} max={640} value={chosenBox.width} onChange={event => { const width = event.target.valueAsNumber; if (width >= 86 && width <= 640) changeTextBox({ width }); }}/></label>
-        <label>字号<input type="number" aria-label="文本框字号" min={12} max={28} value={chosenBox.fontSize} onChange={event => { const fontSize = event.target.valueAsNumber; if (fontSize >= 12 && fontSize <= 28) changeTextBox({ fontSize }); }}/></label>
+        <MapNumberField key={chosenBox.id + '-width'} label="宽度" name="文本框宽度" value={chosenBoxSize.width} range={TEXT_BOX_WIDTH} onChange={width => changeTextBox({ width })}/>
+        <MapNumberField key={chosenBox.id + '-height'} label="高度" name="文本框高度" value={chosenBoxSize.height} range={TEXT_BOX_HEIGHT}
+          onChange={height => {
+            const nextHeight = Math.max(chosenBoxSize.minHeight, height);
+            changeTextBox({ height });
+            if (nextHeight !== height) setMessage(`当前文字至少需要 ${nextHeight} 的高度。拉宽文本框或缩小字号可降低所需高度。`);
+            else setMessage('');
+            return nextHeight;
+          }}/>
+        <MapNumberField key={chosenBox.id + '-font'} label="字号" name="文本框字号" value={chosenBox.fontSize} range={MAP_FONT_SIZE} onChange={fontSize => changeTextBox({ fontSize })}/>
         <label>文字色<input type="color" aria-label="文本框文字色" value={chosenBox.textColor || '#254c50'} onChange={event => changeTextBox({ textColor: event.target.value })}/></label>
         <label>底色<input type="color" aria-label="文本框底色" value={chosenBox.fill || '#ffffff'} onChange={event => changeTextBox({ fill: event.target.value })}/></label>
         {chosenBox.fill && <button type="button" onClick={() => changeTextBox({ fill: undefined })}>透明底色</button>}
-        <label><input type="checkbox" checked={!!chosenBox.border} onChange={event => changeTextBox({ border: event.target.checked })}/>边框</label>
+        <label><input type="checkbox" aria-label="显示文本框边框" checked={!!chosenBox.border} onChange={event => changeTextBox({ border: event.target.checked })}/>显示边框</label>
         <label><input type="checkbox" checked={!!chosenBox.bold} onChange={event => changeTextBox({ bold: event.target.checked })}/>加粗</label>
       </> : chosen ? <>
         <label className="map-text-field">节点文字<textarea aria-label="节点文字" maxLength={1000} value={chosen.text || ''} onChange={event => changeNode({ text: event.target.value })}/></label>
         <label>形状<select aria-label="节点形状" value={chosen.shape || 'rectangle'} onChange={event => changeNode({ shape: event.target.value })}>{SHAPES.map(shape => <option key={shape} value={shape}>{shapeNames[shape]}</option>)}</select></label>
         <label>宽度<input type="number" aria-label="节点宽度" min={86} max={640} value={chosen.width || nodeSize(chosen).width} onChange={event => { const width = Number(event.target.value); if (width >= 86 && width <= 640) changeNode({ width }); }}/></label>
-        <label>字号<input type="number" aria-label="节点字号" min={12} max={28} value={chosen.fontSize || 15} onChange={event => { const fontSize = Number(event.target.value); if (fontSize >= 12 && fontSize <= 28) changeNode({ fontSize }); }}/></label>
+        <MapNumberField key={chosen.id} label="字号" name="节点字号" value={chosen.fontSize || 15} range={MAP_FONT_SIZE} onChange={fontSize => changeNode({ fontSize })}/>
         <label>底色<input type="color" aria-label="节点底色" value={chosen.fill || '#ffffff'} onChange={event => changeNode({ fill: event.target.value })}/></label><label>文字色<input type="color" aria-label="节点文字色" value={chosen.textColor || '#254c50'} onChange={event => changeNode({ textColor: event.target.value })}/></label><label>边框<input type="color" aria-label="节点边框色" value={chosen.color || '#83aaa9'} onChange={event => changeNode({ color: event.target.value })}/></label>
         <button type="button" className={chosen.bold ? 'active' : ''} onClick={() => changeNode({ bold: !chosen.bold })}>加粗节点</button><button type="button" onClick={() => changeNode({ collapsed: !chosen.collapsed })}>{chosen.collapsed ? '展开选中分支' : '折叠选中分支'}</button>
       </> : <span>双击节点或文本框修改文字，点击连线查看属性。</span>}
@@ -547,7 +580,7 @@ export default function MindMap({ value, onChange }) {
         </svg>
       </div>
     </div>
-    <small className="map-hint">双击节点或文本框编辑文字，Enter 保存，Shift+Enter 换行 · 拖文本框上方手柄旋转 · 拖节点边缘圆点连线 · 空白处拖动平移 · Ctrl/⌘+滚轮或双指缩放 · Shift点选/框选多选 · 方向键微调 · Ctrl/⌘+Z撤销</small>
+    <small className="map-hint">双击节点或文本框编辑文字，Enter 保存，Shift+Enter 换行 · 拖文本框四角调整大小，上方手柄旋转 · 拖节点边缘圆点连线 · 空白处拖动平移 · Ctrl/⌘+滚轮或双指缩放 · Shift点选/框选多选 · 方向键微调 · Ctrl/⌘+Z撤销</small>
   </div>;
   return full ? createPortal(editor, document.body) : editor;
 }

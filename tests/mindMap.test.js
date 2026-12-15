@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { moveMapNodes } from '../src/mindMapModel.js';
 import { connectorGeometry } from '../src/mapConnectors.js';
 import { connectNodes, edgePath, newNode, nodeSize, normalizeMap, placeNode, MAP_WIDTH, MAP_HEIGHT, NODE_WIDTH, NODE_HEIGHT } from '../src/mindMapModel.js';
-import { autoLayout, fitMapView, hasMapOverlaps, mapBounds, mapExportBounds, MAX_MAP_SIZE, moveMapItems, nodeTextLines, parseMindMapFile, textBoxBounds, visibleMap } from '../src/mindMapModel.js';
+import { autoLayout, fitMapView, hasMapOverlaps, mapBounds, mapExportBounds, MAX_MAP_SIZE, moveMapItems, nodeTextLines, parseMindMapFile, resizeMapTextBox, textBoxBounds, textBoxMetrics, visibleMap } from '../src/mindMapModel.js';
 
 test('left and top expansion preserves screen positions, group spacing and collapsed nodes', () => {
   const map = normalizeMap({ nodes: [
@@ -125,6 +125,27 @@ test('a map can add and import more than 1500 lines, including repeated ports', 
   assert.ok(next.at(-1).bend);
   assert.equal(parseMindMapFile(JSON.stringify({ nodes, edges: next })).edges.length, 1501);
   assert.equal(visibleMap({ nodes, edges: next }).nodes.length, 2);
+});
+
+test('all text box corners resize on a rotated canvas with the opposite corner fixed', () => {
+  const box = { id: 'box', text: '说明', x: 320, y: 480, width: 200, height: 100, angle: 90 };
+  const corner = (item, h, v) => {
+    const { width, height } = textBoxMetrics(item);
+    return [item.x + width / 2 - v * height / 2, item.y + height / 2 + h * width / 2];
+  };
+  for (const h of [-1, 1]) for (const v of [-1, 1]) {
+    const resized = resizeMapTextBox(box, h, v, -v * 35, h * 65);
+    assert.equal(resized.width, 265);
+    assert.equal(resized.height, 135);
+    const before = corner(box, -h, -v), after = corner(resized, -h, -v);
+    before.forEach((value, index) => assert.ok(Math.abs(value - after[index]) < 1e-8));
+  }
+  const resized = resizeMapTextBox({ ...box, angle: 0, text: '保留多行\n不截断' }, 1, 1, -1000, -1000);
+  assert.equal(resized.width, 86);
+  assert.equal(resized.height, 32);
+  assert.ok(textBoxMetrics(resized).height > resized.height);
+  const map = normalizeMap({ textBoxes: [{ ...box, height: 240, border: false }] });
+  assert.deepEqual(parseMindMapFile(JSON.stringify(map)), map);
 });
 
 test('keeps dragged nodes on canvas and draws selected connector styles', () => {

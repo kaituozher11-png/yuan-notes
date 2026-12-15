@@ -1,6 +1,10 @@
 import { connectorGeometry, portPoint, SIDES } from './mapConnectors.js';
 import { useEffect, useId, useRef } from 'react';
-import { nodeFontSize, nodeSize, nodeTextLines, textBoxMetrics, wrapMapText } from './mindMapModel';
+import { edgeLabelMetrics, nodeFontSize, nodeSize, nodeTextLines, textBoxMetrics } from './mindMapModel';
+
+const boxCorners = [
+  [-1, -1, '左上角'], [1, -1, '右上角'], [-1, 1, '左下角'], [1, 1, '右下角'],
+];
 
 export const mapColor = (value, fallback) => /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
 export function MapNodeShape({ node }) {
@@ -64,11 +68,16 @@ export function MapElements({ nodes, edges, textBoxes = [], selected = [], selec
       const from = lookup.get(edge.from), to = lookup.get(edge.to);
       if (!from || !to) return null;
       const { path, label } = connectorGeometry(from, to, edge, boxes);
-      const lines = wrapMapText(edge.text || '', 200, 13), h = lines.length * 17 + 10;
+      const labelStyle = edge.text ? edgeLabelMetrics(edge) : null;
       return <g key={edge.id} className={`mindmap-edge ${selectedEdge === edge.id ? 'selected' : ''}`} {...(interactive ? { role: 'button', tabIndex: 0, 'aria-label': `连接线：${from.text} 到 ${to.text}${edge.text ? `，${edge.text}` : ''}`, onClick: event => { event.stopPropagation(); onEdge?.(edge.id); }, onKeyDown: event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onEdge?.(edge.id); } } } : {})}>
         <path d={path} stroke={mapColor(edge.color, '#618e90')} strokeWidth={edge.width || 2} strokeDasharray={edge.dashed ? '8 5' : undefined} markerEnd={edge.arrow ? `url(#${marker})` : undefined} fill="none"/>
         {interactive && <path d={path} stroke="transparent" strokeWidth={16 / Math.max(zoom, .45)} fill="none"/>}
-        {edge.text && <g transform={`translate(${label.x} ${label.y - (active === edge ? 22 / zoom : 0)})`}><rect x="-108" y={-h / 2} width="216" height={h} rx="4" fill="white" stroke="#d0e1df"/><text textAnchor="middle" fill="#36595d" fontSize="13" fontFamily="Segoe UI,Microsoft YaHei,sans-serif">{lines.map((line, i) => <tspan key={i} x="0" y={(i - (lines.length - 1) / 2) * 17 + 4}>{line}</tspan>)}</text></g>}
+        {labelStyle && <g transform={`translate(${label.x} ${label.y - (active === edge ? 22 / zoom : 0)})`}>
+          <rect x="-108" y={-labelStyle.height / 2} width="216" height={labelStyle.height} rx="4" fill="white" stroke="#d0e1df"/>
+          <text textAnchor="middle" fill="#36595d" fontSize={labelStyle.font} fontFamily="Segoe UI,Microsoft YaHei,sans-serif">
+            {labelStyle.lines.map((line, i) => <tspan key={i} x="0" y={(i - (labelStyle.lines.length - 1) / 2) * labelStyle.lineHeight + labelStyle.font * .31}>{line}</tspan>)}
+          </text>
+        </g>}
       </g>;
     })}
     {nodes.map(node => {
@@ -90,9 +99,10 @@ export function MapElements({ nodes, edges, textBoxes = [], selected = [], selec
       if (!interactive && !box.text && !box.fill && !box.border) return null;
       return <g key={box.id} className="mindmap-text-box" transform={`translate(${box.x} ${box.y}) rotate(${box.angle} ${width / 2} ${height / 2})`}
         {...itemEvents(box, `文本框：${box.text || '空白'}`, selectedBox)}>
-        <rect width={width} height={height} rx="4" fill={mapColor(box.fill, interactive ? 'transparent' : 'none')}
-          stroke={selectedBox ? '#176d72' : matched ? '#e6a334' : box.border ? '#83aaa9' : 'none'}
-          strokeWidth="2" strokeDasharray={selectedBox || matched ? '5 3' : undefined}/>
+        <rect className="map-text-box-body" width={width} height={height} rx="4"
+          fill={mapColor(box.fill, interactive ? 'transparent' : 'none')} stroke={box.border ? '#83aaa9' : 'none'} strokeWidth="2"/>
+        {(selectedBox || matched) && <rect className="map-text-box-selection" width={width} height={height} rx="4" pointerEvents="none"
+          fill="none" stroke={selectedBox ? '#176d72' : '#e6a334'} strokeWidth="2" strokeDasharray="5 3"/>}
         <text fill={mapColor(box.textColor, !box.text ? '#66858a' : '#254c50')} fontSize={font}
           fontWeight={box.bold ? 700 : 400} fontFamily="Segoe UI,Microsoft YaHei,sans-serif" pointerEvents="none">
           {(box.text || !interactive ? lines : ['文本框']).map((line, index) =>
@@ -101,6 +111,16 @@ export function MapElements({ nodes, edges, textBoxes = [], selected = [], selec
         {interactive && selectedBox && showPorts && edit?.id !== box.id && <>
           <path d={`M ${width / 2} 0 V ${-22 / Math.max(zoom, .45)}`} stroke="#117d78" pointerEvents="none"/>
           {handle({ x: width / 2, y: -22 / Math.max(zoom, .45) }, '拖动旋转文本框，按住 Shift 可按 15° 调整', { type: 'rotate', box })}
+          {boxCorners.map(([horizontal, vertical, label]) => <g key={label}
+            className="map-handle map-resize" aria-label={`拖动${label}调整文本框尺寸`}
+            transform={`translate(${horizontal < 0 ? 0 : width} ${vertical < 0 ? 0 : height})`}
+            style={{ cursor: horizontal === vertical ? 'nwse-resize' : 'nesw-resize' }}
+            onPointerDown={event => onHandle(event, { type: 'resize', box, horizontal, vertical })}>
+            <title>{`拖动${label}调整文本框尺寸`}</title>
+            <circle r={Math.min(radius * 2.4, height / 2, width / 4)} fill="transparent"/>
+            <rect x={-radius * .75} y={-radius * .75} width={radius * 1.5} height={radius * 1.5}
+              rx={radius * .25} strokeWidth={radius / 3} stroke="#117d78" fill="#fff"/>
+          </g>)}
         </>}
         {inlineEditor(box, width, height, font)}
       </g>;
