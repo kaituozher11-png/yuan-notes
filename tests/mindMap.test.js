@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { moveMapNodes } from '../src/mindMapModel.js';
 import { connectorGeometry } from '../src/mapConnectors.js';
 import { connectNodes, edgePath, newNode, nodeSize, normalizeMap, placeNode, MAP_WIDTH, MAP_HEIGHT, NODE_WIDTH, NODE_HEIGHT } from '../src/mindMapModel.js';
-import { autoLayout, fitMapView, hasMapOverlaps, mapBounds, mapExportBounds, MAX_MAP_SIZE, nodeTextLines, parseMindMapFile, visibleMap } from '../src/mindMapModel.js';
+import { autoLayout, fitMapView, hasMapOverlaps, mapBounds, mapExportBounds, MAX_MAP_SIZE, moveMapItems, nodeTextLines, parseMindMapFile, textBoxBounds, visibleMap } from '../src/mindMapModel.js';
 
 test('left and top expansion preserves screen positions, group spacing and collapsed nodes', () => {
   const map = normalizeMap({ nodes: [
@@ -29,7 +29,9 @@ test('ports support parallel connections, reconnecting and route persistence', (
   const first = connectNodes([], 'a', 'b', 'edge', ports);
   const parallel = connectNodes(first, 'a', 'b', 'other', { ...ports, fromSide: 'right' });
   assert.equal(parallel.length, 2);
-  assert.equal(connectNodes(parallel, 'b', 'a', 'dup', { fromSide: 'bottom', toSide: 'top' }), parallel);
+  const reversed = connectNodes(parallel, 'b', 'a', 'dup', { fromSide: 'bottom', toSide: 'top' });
+  assert.equal(reversed.length, 3);
+  assert.ok(reversed.at(-1).bend);
   assert.equal(connectNodes(parallel, 'b', 'b', 'edge'), parallel);
   const edges = connectNodes(parallel, 'a', 'c', 'edge', { toSide: 'left', bend: { x: -15, y: -300 } });
   assert.equal(edges[0].fromSide, 'top');
@@ -86,12 +88,43 @@ test('keeps legacy links and supports arbitrary labeled connections and shapes',
   assert.equal(legacy.edges[0].text, '旧连线');
   const edges = connectNodes(legacy.edges, 'c', 'a', 'new');
   assert.equal(edges.length, 2);
-  assert.strictEqual(connectNodes(edges, 'c', 'a', 'duplicate'), edges);
-  assert.strictEqual(connectNodes(edges, 'a', 'c', 'reverse-duplicate'), edges);
+  assert.equal(connectNodes(edges, 'c', 'a', 'duplicate').length, 3);
+  assert.equal(connectNodes(edges, 'a', 'c', 'reverse-duplicate').length, 3);
   assert.strictEqual(connectNodes(edges, 'a', 'a', 'self'), edges);
   assert.deepEqual(nodeSize(nodes[0]), { width: 86, height: 86 });
   assert.deepEqual(placeNode(2000, 2000, nodes[0]), { x: MAP_WIDTH - 98, y: MAP_HEIGHT - 98 });
   assert.match(edgePath(nodes[2], { ...nodes[0], style: 'straight' }), / L /);
+});
+
+test('rotated text boxes survive canvas rebasing, auto layout and editable export', () => {
+  const nodes = [{ id: 'root', text: '中心', x: 300, y: 300 }];
+  const map = normalizeMap({ nodes, textBoxes: [{ id: 'caption', text: '导图说明\n第二行', x: 0, y: 20, angle: 405, width: 240, border: true }] });
+  const box = map.textBoxes[0];
+  assert.equal(box.angle, 45);
+  const { map: moved, shift } = moveMapItems(map, ['caption'], -150, -175);
+  assert.ok(shift.x > 0 && shift.y > 0);
+  assert.ok(Math.abs(moved.textBoxes[0].x - box.x - shift.x + 150) < 1e-7);
+  assert.equal(moved.nodes[0].x - shift.x, nodes[0].x);
+  const bounds = textBoxBounds(moved.textBoxes[0]);
+  const exportBounds = mapExportBounds(moved);
+  assert.ok(exportBounds.x <= bounds.x && exportBounds.y <= bounds.y);
+  assert.ok(exportBounds.x + exportBounds.width >= bounds.x + bounds.width);
+  assert.ok(exportBounds.y + exportBounds.height >= bounds.y + bounds.height);
+  assert.deepEqual(autoLayout(moved).textBoxes, moved.textBoxes);
+  assert.deepEqual(parseMindMapFile(JSON.stringify(moved)), moved);
+  for (const patch of [{ angle: '90' }, { id: 'root' }, { x: 1e9 }]) {
+    assert.throws(() => parseMindMapFile(JSON.stringify({ ...moved, textBoxes: [{ ...moved.textBoxes[0], ...patch }] })), /文本框/);
+  }
+});
+
+test('a map can add and import more than 1500 lines, including repeated ports', () => {
+  const nodes = [{ id: 'a', x: 40, y: 40, text: 'A' }, { id: 'b', x: 400, y: 40, text: 'B' }];
+  const edges = Array.from({ length: 1500 }, (_, i) => ({ id: String(i), from: 'a', to: 'b', text: String(i) }));
+  const next = connectNodes(edges, 'a', 'b', 'extra', {}, nodes);
+  assert.equal(next.length, 1501);
+  assert.ok(next.at(-1).bend);
+  assert.equal(parseMindMapFile(JSON.stringify({ nodes, edges: next })).edges.length, 1501);
+  assert.equal(visibleMap({ nodes, edges: next }).nodes.length, 2);
 });
 
 test('keeps dragged nodes on canvas and draws selected connector styles', () => {

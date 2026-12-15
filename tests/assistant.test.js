@@ -275,6 +275,28 @@ test('assistant incrementally edits large maps without dropping untouched conten
   assert.equal(f.writes.length, count);
 });
 
+test('assistant edits rotated text boxes and extends a map beyond 1500 connections', async () => {
+  const f = fixture();
+  const nodes = [{ id: 'a', text: 'A', x: 80, y: 80 }, { id: 'b', text: 'B', x: 500, y: 180 }];
+  const edges = Array.from({ length: 1500 }, (_, i) => ({ id: 'e' + i, from: 'a', to: 'b' }));
+  f.state.notes[0].blocks.push({ id: 'map', type: 'mindmap', nodes, edges });
+  const args = { noteId: 'note1', blockId: 'map' };
+  await f.execute('edit_mindmap', { ...args, edges: [{ id: 'extra', from: 'a', to: 'b' }],
+    textBoxes: [{ id: 'legend', text: '图示说明', angle: 45, border: true }] });
+  const map = () => f.state.notes[0].blocks.find(block => block.id === 'map');
+  assert.equal(map().edges.length, 1501);
+  assert.equal(map().textBoxes[0].angle, 45);
+  await f.execute('configure_mindmap', { ...args, layout: 'down' });
+  await f.execute('edit_mindmap', { ...args, textBoxes: [{ id: 'legend', angle: -22.5, x: 550, y: 350 }] });
+  assert.equal(map().textBoxes[0].text, '图示说明');
+  assert.equal(map().textBoxes[0].angle, -22.5);
+  assert.equal(map().textBoxes[0].x, 550);
+  await assert.rejects(f.execute('edit_mindmap', { ...args, textBoxes: [{ id: 'legend', angle: '90' }] }), /角度/);
+  await f.execute('edit_mindmap', { ...args, removeTextBoxes: ['legend'] });
+  assert.deepEqual(map().textBoxes, []);
+  assert.equal(map().edges.length, 1501);
+});
+
 test('assistant preview commits a new numbered copy and preserves edits made to old notes', async () => {
   const f = fixture();
   const original = { id: 'ai1', docId: 'doc1', page: 1, kind: 'ai', title: '智能笔记', ai: { sections: [{ title: '旧标题', content: '旧正文' }] }, blocks: [{ id: 'personal', type: 'text', text: '个人补充' }], deleted: false };

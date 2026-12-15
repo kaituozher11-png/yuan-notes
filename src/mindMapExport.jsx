@@ -4,7 +4,7 @@ import { mapExportBounds, normalizeMap } from './mindMapModel';
 
 export function mindMapSvg(value) {
   const map = normalizeMap(value), bounds = mapExportBounds(map);
-  return '<?xml version="1.0" encoding="UTF-8"?>' + renderToStaticMarkup(<svg xmlns="http://www.w3.org/2000/svg" width={Math.ceil(bounds.width)} height={Math.ceil(bounds.height)} viewBox={`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`}><rect x={bounds.x} y={bounds.y} width={bounds.width} height={bounds.height} fill="white"/><MapElements nodes={map.nodes} edges={map.edges}/></svg>);
+  return '<?xml version="1.0" encoding="UTF-8"?>' + renderToStaticMarkup(<svg xmlns="http://www.w3.org/2000/svg" width={Math.ceil(bounds.width)} height={Math.ceil(bounds.height)} viewBox={`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`}><rect x={bounds.x} y={bounds.y} width={bounds.width} height={bounds.height} fill="white"/><MapElements nodes={map.nodes} edges={map.edges} textBoxes={map.textBoxes}/></svg>);
 }
 export async function saveMapBlob(blob, filename) {
   const bridge = window.YingxingAndroidDownload;

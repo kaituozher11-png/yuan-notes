@@ -3,7 +3,7 @@ import { assistantTools } from './assistantProtocol.js';
 import { aiNotePresets, validateGenerationMode, validateAiGuidance, validateAiOutline } from './aiNoteOutline.js';
 import { blockToRich, formatRichQuote, freeNoteBlocks, partsToRich } from './richDocument.js';
 import { folderName, folderTarget } from './libraryFolders.js';
-import { SHAPES, autoLayout, mapDimensions, MAX_MAP_SIZE, normalizeMap, nodeSize, newNode, prepareGeneratedMindMap, styleMindMap } from './mindMapModel.js';
+import { SHAPES, autoLayout, MAX_MAP_SIZE, normalizeMap, nodeSize, newMapTextBox, newNode, prepareGeneratedMindMap, styleMindMap, validateMapTextBoxes } from './mindMapModel.js';
 import { lineMarkupLabels, markupStrokeTools, validateMarkup } from '../server/markup.js';
 import { sourcePages, sourceTargetTask, editMarkupTask } from './assistantSource.js';
 import { annotateSourceTask } from './sourceStickies.js';
@@ -61,7 +61,6 @@ function mapOf(part, limit = 100, generated = false) {
     return { ...node, id: node.id, text: node.text, x, y, shape: node.shape || 'rectangle', ...appearance };
   });
   check(part.edges === undefined || Array.isArray(part.edges));
-  check((part.edges || []).length <= (limit === 100 ? 300 : 1500), '连线过多');
   const edgeIds = new Set();
   const edges = (part.edges || []).map(edge => {
     check(ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to, '连线节点不存在或连向自身');
@@ -75,7 +74,8 @@ function mapOf(part, limit = 100, generated = false) {
   });
   if (part.width !== undefined) number(part.width, 1200, MAX_MAP_SIZE);
   if (part.height !== undefined) number(part.height, 700, MAX_MAP_SIZE);
-  return { nodes, edges, ...mapDimensions({ nodes, width: part.width, height: part.height }) };
+  if (part.textBoxes !== undefined) validateMapTextBoxes(part.textBoxes, ids, false);
+  return normalizeMap({ nodes, edges, textBoxes: part.textBoxes, width: part.width, height: part.height });
 }
 
 function partOf(part, env, generated = false) {
@@ -384,7 +384,7 @@ export async function prepareAssistantTool(tool, env) {
       return task(`调整“${note.title}”中的导图画布和布局`, saveNote(note, { blocks: note.blocks.map(item => item.id === block.id ? { ...block, ...map } : item) }), !!args.layout || !!args.beautify);
     }
     case 'edit_mindmap': {
-      fields(args, ['noteId', 'blockId', 'nodes', 'edges', 'removeNodes', 'removeEdges']);
+      fields(args, ['noteId', 'blockId', 'nodes', 'edges', 'textBoxes', 'removeNodes', 'removeEdges', 'removeTextBoxes']);
       const note = noteBy(args.noteId), block = note.blocks?.find(item => item.id === args.blockId && item.type === 'mindmap');
       check(block, '思维导图区块不存在，请先读取笔记');
       const map = normalizeMap(block);
@@ -395,6 +395,7 @@ export async function prepareAssistantTool(tool, env) {
       };
       const nodes = patches(args.nodes, ['id', 'text', 'x', 'y', 'shape', 'width', 'height', 'fontSize', 'fill', 'textColor', 'color', 'bold', 'collapsed']);
       const edges = patches(args.edges, ['id', 'from', 'to', 'text', 'style', 'color', 'width', 'arrow', 'dashed', 'fromSide', 'toSide', 'bend']);
+      const boxes = patches(args.textBoxes, ['id', 'text', 'x', 'y', 'width', 'fontSize', 'angle', 'fill', 'textColor', 'bold', 'border']);
       const removals = (value, items) => {
         check(value === undefined || Array.isArray(value) && value.length <= 100, '每次最多删除100项');
         const ids = new Set(value || []); check(ids.size === (value || []).length, '删除编号重复');
@@ -402,8 +403,10 @@ export async function prepareAssistantTool(tool, env) {
         return ids;
       };
       const removeNodes = removals(args.removeNodes, map.nodes), removeEdges = removals(args.removeEdges, map.edges);
-      check(nodes.length + edges.length + removeNodes.size + removeEdges.size > 0, '请提供要修改的节点或连线');
-      check(nodes.every(node => !removeNodes.has(node.id)) && edges.every(edge => !removeEdges.has(edge.id)), '不能同时修改和删除同一对象');
+      const removeTextBoxes = removals(args.removeTextBoxes, map.textBoxes);
+      check(nodes.length + edges.length + boxes.length + removeNodes.size + removeEdges.size + removeTextBoxes.size > 0, '请提供要修改的节点、连线或文本框');
+      check(nodes.every(node => !removeNodes.has(node.id)) && edges.every(edge => !removeEdges.has(edge.id)) &&
+        boxes.every(box => !removeTextBoxes.has(box.id)), '不能同时修改和删除同一对象');
       const merge = (items, patches, removed) => {
         const lookup = new Map(items.filter(item => !removed.has(item.id)).map(item => [item.id, item]));
         for (const patch of patches) lookup.set(patch.id, { ...lookup.get(patch.id), ...patch });
@@ -420,8 +423,15 @@ export async function prepareAssistantTool(tool, env) {
       });
       const nextNodes = merge(map.nodes, additions, removeNodes);
       const nextEdges = merge(map.edges.filter(edge => !removeNodes.has(edge.from) && !removeNodes.has(edge.to)), edges, removeEdges);
-      const next = mapOf({ ...map, nodes: nextNodes, edges: nextEdges }, 500);
-      return task(`修改“${note.title}”中的${nodes.length}个节点、${edges.length}条连线${removeNodes.size || removeEdges.size ? '并删除所选对象' : ''}`, saveNote(note, { blocks: note.blocks.map(item => item.id === block.id ? { ...block, ...next } : item) }), true);
+      const placedBoxes = [...map.textBoxes];
+      const newBoxes = boxes.map(box => {
+        if (map.textBoxes.some(item => item.id === box.id)) return box;
+        const next = { ...newMapTextBox({ nodes: nextNodes, textBoxes: placedBoxes }, box.id), ...box };
+        placedBoxes.push(next); return next;
+      });
+      const next = mapOf({ ...map, nodes: nextNodes, edges: nextEdges, textBoxes: merge(map.textBoxes, newBoxes, removeTextBoxes) }, 500);
+      const removed = removeNodes.size + removeEdges.size + removeTextBoxes.size;
+      return task(`修改“${note.title}”中的${nodes.length}个节点、${edges.length}条连线、${boxes.length}个文本框${removed ? '并删除所选对象' : ''}`, saveNote(note, { blocks: note.blocks.map(item => item.id === block.id ? { ...block, ...next } : item) }), true);
     }
     case 'export_mindmap': {
       const note = noteBy(args.noteId), block = note.blocks?.find(item => item.id === args.blockId && item.type === 'mindmap'); check(block, '思维导图区块不存在');

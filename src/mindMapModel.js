@@ -5,6 +5,7 @@ export const MAP_HEIGHT = 700;
 export const MAX_MAP_SIZE = 32000;
 export const NODE_WIDTH = 160;
 export const NODE_HEIGHT = 54;
+export const MAX_TEXT_BOXES = 500;
 export const SHAPES = ['rectangle', 'square', 'circle', 'ellipse', 'diamond'];
 const finite = (n, fallback) => Number.isFinite(n) ? n : fallback;
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
@@ -39,15 +40,47 @@ export function nodeSize(node = {}) {
   return { width: Math.ceil(width), height: Math.ceil(height) };
 }
 export function nodeTextLines(node) { return wrapMapText(node.text || '未命名', textWidth(nodeSize(node).width, node.shape), nodeFontSize(node)); }
-export function mapBounds(nodes = [], padding = 40) {
-  if (!nodes.length) return { x: 0, y: 0, width: MAP_WIDTH, height: MAP_HEIGHT };
+export function textBoxAngle(angle) {
+  const degrees = finite(angle, 0) % 360;
+  return ((Math.round(degrees * 10) % 3600 + 5400) % 3600 - 1800) / 10;
+}
+
+export function textBoxMetrics(box) {
+  const width = clamp(finite(box.width, 200), 86, 640);
+  const font = nodeFontSize(box);
+  const lines = wrapMapText(box.text, width - 24, font);
+  return { width, height: Math.ceil(lines.length * font * 1.35 + 24), font, lines };
+}
+
+export function textBoxBounds(box) {
+  const { width, height } = textBoxMetrics(box);
+  const angle = textBoxAngle(box.angle) * Math.PI / 180;
+  const cos = Math.abs(Math.cos(angle)), sin = Math.abs(Math.sin(angle));
+  const w = width * cos + height * sin, h = width * sin + height * cos;
+  return { x: box.x + (width - w) / 2, y: box.y + (height - h) / 2, width: w, height: h };
+}
+
+function positionedTextBox(box) {
+  const bounds = textBoxBounds(box);
+  const offsetX = bounds.x - box.x, offsetY = bounds.y - box.y;
+  return { ...box, x: clamp(box.x, -offsetX, MAX_MAP_SIZE - 40 - bounds.width - offsetX),
+    y: clamp(box.y, -offsetY, MAX_MAP_SIZE - 40 - bounds.height - offsetY) };
+}
+
+const nodeBounds = node => ({ x: finite(node.x, 0), y: finite(node.y, 0), ...nodeSize(node) });
+export function mapBounds(nodes = [], padding = 40, textBoxes = []) {
+  const bounds = [...nodes.map(nodeBounds), ...textBoxes.map(textBoxBounds)];
+  if (!bounds.length) return { x: 0, y: 0, width: MAP_WIDTH, height: MAP_HEIGHT };
   let left = Infinity, top = Infinity, right = 0, bottom = 0;
-  for (const node of nodes) { const size = nodeSize(node); left = Math.min(left, finite(node.x, 0)); top = Math.min(top, finite(node.y, 0)); right = Math.max(right, finite(node.x, 0) + size.width); bottom = Math.max(bottom, finite(node.y, 0) + size.height); }
+  for (const box of bounds) {
+    left = Math.min(left, box.x); top = Math.min(top, box.y);
+    right = Math.max(right, box.x + box.width); bottom = Math.max(bottom, box.y + box.height);
+  }
   const x = Math.max(0, left - padding), y = Math.max(0, top - padding);
   return { x, y, width: right - x + padding, height: bottom - y + padding };
 }
 export function mapDimensions(value = {}) {
-  const bounds = mapBounds(value.nodes || [], 40);
+  const bounds = mapBounds(value.nodes, 40, value.textBoxes);
   return { width: Math.min(MAX_MAP_SIZE, Math.max(MAP_WIDTH, finite(value.width, MAP_WIDTH), bounds.x + bounds.width)), height: Math.min(MAX_MAP_SIZE, Math.max(MAP_HEIGHT, finite(value.height, MAP_HEIGHT), bounds.y + bounds.height)) };
 }
 export function normalizeMap(value) {
@@ -57,29 +90,52 @@ export function normalizeMap(value) {
   const rawEdges = Array.isArray(value?.edges) ? value.edges : nodes.filter(node => node.parent && ids.has(node.parent)).map(node => ({ id: `legacy-${node.id}`, from: node.parent, to: node.id, text: node.edgeText || '', style: node.edgeStyle || 'curve', color: node.edgeColor || '#618e90', width: node.edgeWidth || 2 }));
   const edgeIds = new Set();
   const edges = rawEdges.filter(edge => edge && ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to && !edgeIds.has(edge.id) && edgeIds.add(edge.id));
-  return { nodes, edges, ...mapDimensions({ nodes, width: value?.width, height: value?.height }) };
+  const textBoxes = (Array.isArray(value?.textBoxes) ? value.textBoxes : [])
+    .filter(box => typeof box?.id === 'string' && box.id && !ids.has(box.id) && ids.add(box.id))
+    .slice(0, MAX_TEXT_BOXES)
+    .map(box => positionedTextBox({ ...box, text: typeof box.text === 'string' ? box.text.slice(0, 1000) : '',
+      x: finite(box.x, 40), y: finite(box.y, 40), width: clamp(finite(box.width, 200), 86, 640),
+      fontSize: nodeFontSize(box), angle: textBoxAngle(box.angle) }));
+  return { nodes, edges, textBoxes, ...mapDimensions({ nodes, textBoxes, width: value?.width, height: value?.height }) };
 }
-export function connectNodes(edges, from, to, id, ports = {}) {
+export function connectNodes(edges, from, to, id, ports = {}, nodes = []) {
   const before = edges.find(edge => edge.id === id);
-  if (!from || !to || from === to || (!before && edges.length >= 1500)) return edges;
+  if (!from || !to || from === to) return edges;
   const next = { text: '', style: 'curve', color: '#618e90', width: 2, ...before, ...ports, id, from, to };
   const side = value => value || 'auto';
-  const duplicate = edges.some(edge => edge.id !== id && (
-    edge.from === from && edge.to === to && side(edge.fromSide) === side(next.fromSide) && side(edge.toSide) === side(next.toSide) ||
-    edge.from === to && edge.to === from && side(edge.fromSide) === side(next.toSide) && side(edge.toSide) === side(next.fromSide)
-  ));
-  if (duplicate) return edges;
+  if (!before) {
+    const parallel = edges.filter(edge =>
+      edge.from === from && edge.to === to && side(edge.fromSide) === side(next.fromSide) && side(edge.toSide) === side(next.toSide) ||
+      edge.from === to && edge.to === from && side(edge.fromSide) === side(next.toSide) && side(edge.toSide) === side(next.fromSide));
+    if (parallel.length) {
+      const start = nodes.find(node => node.id === from), end = nodes.find(node => node.id === to);
+      const route = start && end && connectorGeometry(nodeBounds(start), nodeBounds(end), next);
+      const dx = route ? route.end.x - route.start.x : 1, dy = route ? route.end.y - route.start.y : 0;
+      const length = Math.hypot(dx, dy);
+      const normal = length ? { x: -dy / length, y: dx / length } : { x: 0, y: 1 };
+      const used = new Set(parallel.map(edge => edge.bend ? Math.round(edge.bend.x * normal.x + edge.bend.y * normal.y) : 0));
+      let offset = 0;
+      for (let lane = 1; lane <= Math.min(332, parallel.length + 1); lane++) {
+        const candidate = Math.ceil(lane / 2) * 36 * (lane % 2 ? 1 : -1);
+        if (!used.has(candidate)) { offset = candidate; break; }
+      }
+      if (offset) next.bend = { x: offset * normal.x, y: offset * normal.y };
+    }
+  }
   return before ? edges.map(edge => edge.id === id ? next : edge) : [...edges, next];
 }
 
 // Rebase all coordinates together when growing left/up. The viewport compensates
 // by the same distance so only the selected nodes move on screen.
-export function moveMapNodes(map, ids, dx, dy) {
+export function moveMapItems(map, ids, dx, dy) {
   const selected = new Set(ids);
-  const moving = map.nodes.filter(node => selected.has(node.id));
-  if (!moving.length) return { map, shift: { x: 0, y: 0 } };
-  const fixed = map.nodes.filter(node => !selected.has(node.id));
-  const group = mapBounds(moving, 0), rest = fixed.length && mapBounds(fixed, 0);
+  const textBoxes = map.textBoxes || [];
+  const moving = item => selected.has(item.id);
+  const movingNodes = map.nodes.filter(moving), movingBoxes = textBoxes.filter(moving);
+  if (!movingNodes.length && !movingBoxes.length) return { map, shift: { x: 0, y: 0 } };
+  const fixedNodes = map.nodes.filter(item => !moving(item)), fixedBoxes = textBoxes.filter(item => !moving(item));
+  const group = mapBounds(movingNodes, 0, movingBoxes);
+  const rest = (fixedNodes.length || fixedBoxes.length) && mapBounds(fixedNodes, 0, fixedBoxes);
   function axis(start, size, otherEnd, delta) {
     const limit = MAX_MAP_SIZE - 40;
     const space = Math.max(0, limit - otherEnd);
@@ -90,13 +146,21 @@ export function moveMapNodes(map, ids, dx, dy) {
   }
   const x = axis(group.x, group.width, rest && rest.x + rest.width, dx);
   const y = axis(group.y, group.height, rest && rest.y + rest.height, dy);
-  const nodes = map.nodes.map(node => ({
-    ...node,
-    x: node.x + x.shift + (selected.has(node.id) ? x.travel : 0),
-    y: node.y + y.shift + (selected.has(node.id) ? y.travel : 0),
-  }));
-  const dimensions = mapDimensions({ nodes, width: map.width + x.shift, height: map.height + y.shift });
-  return { map: { ...map, nodes, ...dimensions }, shift: { x: x.shift, y: y.shift } };
+  const translate = item => ({
+    ...item,
+    x: item.x + x.shift + (moving(item) ? x.travel : 0),
+    y: item.y + y.shift + (moving(item) ? y.travel : 0),
+  });
+  const next = { ...map, nodes: map.nodes.map(translate), textBoxes: textBoxes.map(translate),
+    width: map.width + x.shift, height: map.height + y.shift };
+  return { map: { ...next, ...mapDimensions(next) }, shift: { x: x.shift, y: y.shift } };
+}
+export const moveMapNodes = moveMapItems;
+
+export function newMapTextBox(map, id) {
+  const bounds = mapBounds(map.nodes, 20, map.textBoxes);
+  return positionedTextBox({ id, text: '', x: bounds.x + 20, y: bounds.y + bounds.height + 12,
+    width: 200, fontSize: 16, angle: 0 });
 }
 export function placeNode(x, y, node = {}, canvas = { width: MAP_WIDTH, height: MAP_HEIGHT }) {
   const size = nodeSize(node);
@@ -118,10 +182,10 @@ export function newNode(nodes, id, shape = 'rectangle', canvas = { width: MAP_WI
 }
 // A spanning forest handles free connections, shared descendants and cycles.
 function forest(map, preferredRoot) {
-  const outgoing = new Map(map.nodes.map(node => [node.id, []]));
+  const outgoing = new Map(map.nodes.map(node => [node.id, new Set()]));
   const incoming = new Map(map.nodes.map(node => [node.id, 0]));
-  for (const edge of map.edges) { outgoing.get(edge.from).push(edge.to); incoming.set(edge.to, incoming.get(edge.to) + 1); }
-  const candidates = [...map.nodes].sort((a, b) => a.id === preferredRoot ? -1 : b.id === preferredRoot ? 1 : (incoming.get(a.id) === 0 ? -1 : 0) - (incoming.get(b.id) === 0 ? -1 : 0) || outgoing.get(b.id).length - outgoing.get(a.id).length);
+  for (const edge of map.edges) { outgoing.get(edge.from).add(edge.to); incoming.set(edge.to, incoming.get(edge.to) + 1); }
+  const candidates = [...map.nodes].sort((a, b) => a.id === preferredRoot ? -1 : b.id === preferredRoot ? 1 : (incoming.get(a.id) === 0 ? -1 : 0) - (incoming.get(b.id) === 0 ? -1 : 0) || outgoing.get(b.id).size - outgoing.get(a.id).size);
   const visited = new Set(), roots = [], children = new Map(), depth = new Map();
   for (const node of candidates) {
     if (visited.has(node.id)) continue;
@@ -177,7 +241,8 @@ export function autoLayout(value, direction = 'balanced', preferredRoot) {
   const nodes = map.nodes.map(node => { const point = positions.get(node.id); return { ...node, x: point.x - minX + 48, y: point.y - minY + 48 }; });
   const bounds = mapBounds(nodes);
   if (bounds.x + bounds.width > MAX_MAP_SIZE || bounds.y + bounds.height > MAX_MAP_SIZE) throw new Error('布局超过画布上限，请改用网格布局或分成多张导图');
-  return { ...map, nodes, ...mapDimensions({ nodes, width: map.width, height: map.height }) };
+  const next = { ...map, nodes };
+  return { ...next, ...mapDimensions(next) };
 }
 
 export function styleMindMap(value, resetStyle = false) {
@@ -196,16 +261,19 @@ export function styleMindMap(value, resetStyle = false) {
 export function prepareGeneratedMindMap(value) { return autoLayout(styleMindMap(value), 'balanced'); }
 export function visibleMap(value) {
   const map = normalizeMap(value), visible = new Set(), grouped = new Set();
-  const outgoing = new Map(map.nodes.map(node => [node.id, []]));
-  const incoming = new Map(map.nodes.map(node => [node.id, []]));
-  const neighbours = new Map(map.nodes.map(node => [node.id, []]));
+  const outgoing = new Map(map.nodes.map(node => [node.id, new Set()]));
+  const incoming = new Set();
+  const neighbours = new Map(map.nodes.map(node => [node.id, new Set()]));
   const lookup = new Map(map.nodes.map(node => [node.id, node]));
-  for (const edge of map.edges) { outgoing.get(edge.from).push(edge.to); incoming.get(edge.to).push(edge.from); neighbours.get(edge.from).push(edge.to); neighbours.get(edge.to).push(edge.from); }
+  for (const edge of map.edges) {
+    outgoing.get(edge.from).add(edge.to); incoming.add(edge.to);
+    neighbours.get(edge.from).add(edge.to); neighbours.get(edge.to).add(edge.from);
+  }
   for (const node of map.nodes) {
     if (grouped.has(node.id)) continue;
     const component = [node.id]; grouped.add(node.id);
     for (let i = 0; i < component.length; i++) for (const neighbour of neighbours.get(component[i])) if (!grouped.has(neighbour)) { grouped.add(neighbour); component.push(neighbour); }
-    const sources = component.filter(id => incoming.get(id).length === 0);
+    const sources = component.filter(id => !incoming.has(id));
     const queue = sources.length ? sources : [component[0]];
     for (let i = 0; i < queue.length; i++) {
       const id = queue[i]; if (visible.has(id)) continue;
@@ -214,8 +282,8 @@ export function visibleMap(value) {
   }
   return { ...map, nodes: map.nodes.filter(node => visible.has(node.id)), edges: map.edges.filter(edge => visible.has(edge.from) && visible.has(edge.to)), hiddenCount: map.nodes.length - visible.size };
 }
-export function fitMapView(nodes, width, height) {
-  const bounds = mapBounds(nodes, 60);
+export function fitMapView(nodes, width, height, textBoxes) {
+  const bounds = mapBounds(nodes, 60, textBoxes);
   const zoom = clamp(Math.min(Math.max(1, width - 24) / bounds.width, Math.max(1, height - 24) / bounds.height, 1.5), .02, 2);
   return { zoom, x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
 }
@@ -225,7 +293,7 @@ export function edgePath(parent, node) {
 }
 
 export function mapExportBounds(map) {
-  const bounds = mapBounds(map.nodes, 70);
+  const bounds = mapBounds(map.nodes, 70, map.textBoxes);
   const boxes = map.nodes.map(node => ({ ...node, ...nodeSize(node) }));
   const lookup = new Map(boxes.map(node => [node.id, node]));
   let left = bounds.x, top = bounds.y, right = left + bounds.width, bottom = top + bounds.height;
@@ -246,9 +314,9 @@ export function mapExportBounds(map) {
 }
 
 export function parseMindMapFile(text) {
-  if (typeof text !== 'string' || text.length > 2_000_000) throw new Error('导图文件不能超过2MB');
+  if (typeof text !== 'string') throw new Error('导图JSON格式无效');
   let value; try { value = JSON.parse(text); } catch { throw new Error('导图JSON格式无效'); }
-  if (!value || !Array.isArray(value.nodes) || !Array.isArray(value.edges) || value.nodes.length > 500 || value.edges.length > 1500) throw new Error('导图最多500个节点、1500条连接线');
+  if (!value || !Array.isArray(value.nodes) || !Array.isArray(value.edges) || value.nodes.length > 500) throw new Error('导图须包含节点和连线数组，最多500个节点');
   for (const [key, min] of [['width', MAP_WIDTH], ['height', MAP_HEIGHT]]) if (value[key] !== undefined && (!Number.isFinite(value[key]) || value[key] < min || value[key] > MAX_MAP_SIZE)) throw new Error('画布尺寸无效');
   const ids = new Set(), edgeIds = new Set();
   for (const node of value.nodes) {
@@ -265,5 +333,29 @@ export function parseMindMapFile(text) {
     if (edge.style !== undefined && !['curve', 'straight', 'elbow'].includes(edge.style) || edge.width !== undefined && (!Number.isFinite(edge.width) || edge.width < 1 || edge.width > 8) || edge.color !== undefined && !/^#[0-9a-f]{6}$/i.test(edge.color)) throw new Error('连接线样式无效');
     for (const key of ['arrow', 'dashed']) if (edge[key] !== undefined && typeof edge[key] !== 'boolean') throw new Error('连接线箭头或虚线标记无效');
   }
+  if (value.textBoxes !== undefined) validateMapTextBoxes(value.textBoxes, ids);
   return normalizeMap(value);
+}
+
+export function validateMapTextBoxes(boxes, ids, checkPosition = true) {
+  if (!Array.isArray(boxes) || boxes.length > MAX_TEXT_BOXES) throw new Error('导图最多500个文本框');
+  const used = new Set(ids);
+  for (const box of boxes) {
+    if (typeof box?.id !== 'string' || !box.id || used.has(box.id) ||
+        typeof box.text !== 'string' || box.text.length > 1000 || !Number.isFinite(box.x) || !Number.isFinite(box.y)) {
+      throw new Error('文本框编号、内容或位置无效');
+    }
+    for (const [key, min, max] of [['width', 86, 640], ['fontSize', 12, 28]]) {
+      if (box[key] !== undefined && (!Number.isFinite(box[key]) || box[key] < min || box[key] > max)) throw new Error('文本框宽度或字号无效');
+    }
+    if (box.angle !== undefined && !Number.isFinite(box.angle) ||
+        ['fill', 'textColor'].some(key => box[key] !== undefined && !/^#[0-9a-f]{6}$/i.test(box[key])) ||
+        ['bold', 'border'].some(key => box[key] !== undefined && typeof box[key] !== 'boolean')) throw new Error('文本框角度或样式无效');
+    const rect = textBoxBounds(box);
+    if (checkPosition ? rect.x < -.001 || rect.y < -.001 || rect.x + rect.width > MAX_MAP_SIZE - 12 ||
+        rect.y + rect.height > MAX_MAP_SIZE - 12 : Math.abs(box.x) > MAX_MAP_SIZE || Math.abs(box.y) > MAX_MAP_SIZE) {
+      throw new Error('文本框超出画布边界');
+    }
+    used.add(box.id);
+  }
 }

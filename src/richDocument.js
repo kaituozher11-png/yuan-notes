@@ -87,7 +87,7 @@ export function partsToRich(parts = []) {
     } else {
       flush();
       if (part.type === 'drawing') content.push({ type: 'noteDrawing', attrs: { strokes: part.strokes || [], height: part.height || null } });
-      if (part.type === 'mindmap') content.push({ type: 'noteMindMap', attrs: { nodes: part.nodes || [], edges: part.edges, width: part.width, height: part.height } });
+      if (part.type === 'mindmap') content.push({ type: 'noteMindMap', attrs: { nodes: part.nodes || [], edges: part.edges, textBoxes: part.textBoxes, width: part.width, height: part.height } });
     }
   }
   flush();
@@ -131,7 +131,7 @@ export function freeNoteBlocks(blocks = []) {
       const item = content[index];
       if (item.type === 'noteMindMap') {
         flush();
-        result.push({ id: item.attrs?.id || `${block.id}-map-${index}`, type: 'mindmap', nodes: item.attrs?.nodes || [], edges: item.attrs?.edges, ...(item.attrs?.width ? { width: item.attrs.width } : {}), ...(item.attrs?.height ? { height: item.attrs.height } : {}) });
+        result.push({ id: item.attrs?.id || `${block.id}-map-${index}`, type: 'mindmap', nodes: item.attrs?.nodes || [], edges: item.attrs?.edges, ...(item.attrs?.textBoxes ? { textBoxes: item.attrs.textBoxes } : {}), ...(item.attrs?.width ? { width: item.attrs.width } : {}), ...(item.attrs?.height ? { height: item.attrs.height } : {}) });
       } else {
         if (!pendingId) {
           pendingId = usedIds.has(block.id) ? `${block.id}-text-${index}` : block.id;
@@ -150,7 +150,7 @@ export function richText(doc) {
     if (node.type === 'text') return node.text || '';
     if (node.type === 'formulaInline') return node.attrs?.latex || '';
     if (node.type === 'noteImage') return node.attrs?.alt || '';
-    if (node.type === 'noteMindMap') return (node.attrs?.nodes || []).map((item) => item.text).join(' ');
+    if (node.type === 'noteMindMap') return [...(node.attrs?.nodes || []), ...(node.attrs?.textBoxes || [])].map(item => item.text).join(' ');
     return (node.content || []).map(collect).join(' ');
   }
   return collect(doc || {});

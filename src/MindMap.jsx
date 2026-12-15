@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Link2, Maximize2, Minimize2, Trash2, X, Plus, Minus, Undo2, Redo2, Copy, Hand, Scan, Download, Upload, Search } from 'lucide-react';
-import { autoLayout, connectNodes, fitMapView, hasMapOverlaps, mapBounds, moveMapNodes, MAX_MAP_SIZE, newNode, nodeSize, normalizeMap, SHAPES, styleMindMap, visibleMap } from './mindMapModel';
+import { Link2, Maximize2, Minimize2, Trash2, X, Plus, Minus, Undo2, Redo2, Copy, Hand, Scan, Download, Upload, Search, Type } from 'lucide-react';
+import { autoLayout, connectNodes, fitMapView, hasMapOverlaps, mapBounds, moveMapItems, MAX_MAP_SIZE, MAX_TEXT_BOXES, newMapTextBox, newNode, nodeSize, normalizeMap, SHAPES, styleMindMap, textBoxAngle, textBoxBounds, textBoxMetrics, visibleMap } from './mindMapModel';
 import { connectorGeometry, portPoint, SIDES } from './mapConnectors';
 import { MapElements } from './MindMapSvg';
 import './mindMap.css';
@@ -12,11 +12,13 @@ const sideNames = { auto: '自动', top: '上', right: '右', bottom: '下', lef
 const styles = { curve: '曲线', straight: '直线', elbow: '折线' };
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const id = () => crypto.randomUUID();
+const dragShape = 'application/x-yingxing-map-shape';
 
 export default function MindMap({ value, onChange }) {
   const map = useMemo(() => { const next = normalizeMap(value); if (!next.nodes.length) next.nodes = initial; return next; }, [value]);
   const [draft, setDraft] = useState(null);
   const [preview, setPreview] = useState(null);
+  const [edit, setEdit] = useState(null);
   const display = draft || map;
   const visible = useMemo(() => visibleMap(display), [display]);
   const [selection, setSelection] = useState([map.nodes[0].id]);
@@ -36,7 +38,8 @@ export default function MindMap({ value, onChange }) {
   const [format, setFormat] = useState('svg');
   const [exporting, setExporting] = useState(false);
   const [, refresh] = useState(0);
-  const viewport = useRef(null), svg = useRef(null), titleInput = useRef(null), fileInput = useRef(null);
+  const viewport = useRef(null), svg = useRef(null), fileInput = useRef(null);
+  const editingId = useRef(null);
   const current = useRef(null), drag = useRef(null), pointerTouches = useRef(new Map()), pinch = useRef(null);
   const history = useRef({ past: [], future: [] });
   const pendingView = useRef(null);
@@ -66,6 +69,7 @@ export default function MindMap({ value, onChange }) {
   });
   current.current = { map, onChange, zoom };
   const chosen = map.nodes.find(node => node.id === selection[0]);
+  const chosenBox = map.textBoxes.find(box => box.id === selection[0]);
   const chosenEdge = map.edges.find(edge => edge.id === selectedEdge);
   const overlaps = useMemo(() => hasMapOverlaps(map.nodes), [map.nodes]);
 
@@ -97,7 +101,12 @@ export default function MindMap({ value, onChange }) {
     view.scrollLeft += rect.left - outer.left + target.x * zoom - view.clientWidth / 2;
     view.scrollTop += rect.top - outer.top + target.y * zoom - view.clientHeight / 2;
   });
-  function fit(nodes = visible.nodes) { const view = viewport.current; if (!view) return; const result = fitMapView(nodes, view.clientWidth, view.clientHeight); centerAt(result.x, result.y, result.zoom); }
+  function fit(nodes = visible.nodes, boxes = current.current.map.textBoxes) {
+    const view = viewport.current;
+    if (!view) return;
+    const result = fitMapView(nodes, view.clientWidth, view.clientHeight, boxes);
+    centerAt(result.x, result.y, result.zoom);
+  }
   function changeZoom(next, point) {
     const view = viewport.current, canvas = svg.current; if (!view || !canvas) return;
     const rect = canvas.getBoundingClientRect(), outer = view.getBoundingClientRect();
@@ -140,31 +149,60 @@ export default function MindMap({ value, onChange }) {
 
   function add(shape, position) {
     const previous = current.current.map;
-    if (previous.nodes.length >= 500) return setMessage('一张导图最多500个节点，请另建一张导图');
-    const node = newNode(previous.nodes, id(), shape, previous);
-    const next = { ...previous, nodes: [...previous.nodes, node] };
+    const isBox = shape === 'text-box', key = isBox ? 'textBoxes' : 'nodes';
+    if (previous[key].length >= (isBox ? MAX_TEXT_BOXES : 500)) return setMessage(isBox ? '一张导图最多500个文本框' : '一张导图最多500个节点，请另建一张导图');
+    const node = isBox ? newMapTextBox(previous, id()) : newNode(previous.nodes, id(), shape, previous);
+    const next = { ...previous, [key]: [...previous[key], node] };
     if (position) {
-      const result = moveMapNodes(next, [node.id], position.x - node.x, position.y - node.y);
+      const result = moveMapItems(next, [node.id], position.x - node.x, position.y - node.y);
       shiftViewport(result.shift);
       save(result.map, true, result.shift);
     } else {
       save(next);
-      centerAt(node.x + nodeSize(node).width / 2, node.y + nodeSize(node).height / 2);
+      const size = isBox ? textBoxMetrics(node) : nodeSize(node);
+      centerAt(node.x + size.width / 2, node.y + size.height / 2);
     }
     setSelection([node.id]); setSelectedEdge(null);
+    if (isBox) {
+      setHand(false); setConnecting(false); setConnectFrom(null);
+      startEdit(node);
+    }
   }
   function pickNode(event, node) {
     if (connecting) {
+      if (current.current.map.textBoxes.some(box => box.id === node.id)) return setMessage('请选择要连线的节点');
       if (!connectFrom) { setConnectFrom(node.id); return; }
-      const previous = current.current.map, edges = connectNodes(previous.edges, connectFrom, node.id, id());
-      if (edges !== previous.edges) { save({ ...previous, edges }); setSelectedEdge(edges.at(-1).id); setSelection([]); }
-      else setMessage('请选择不同节点和未使用的连接点，每张图最多 1500 条线');
+      const previous = current.current.map, edges = connectNodes(previous.edges, connectFrom, node.id, id(), {}, previous.nodes);
+      if (edges !== previous.edges) { save({ ...previous, edges }); setSelectedEdge(edges.at(-1).id); setSelection([]); setMessage(''); }
+      else setMessage('请选择不同的起点和终点');
       setConnecting(false); setConnectFrom(null); return;
     }
     setSelectedEdge(null);
     setSelection(old => event.shiftKey ? old.includes(node.id) ? old.filter(key => key !== node.id) : [...old, node.id] : old.includes(node.id) ? old : [node.id]);
   }
   function changeNode(changes) { const previous = current.current.map; save({ ...previous, nodes: previous.nodes.map(node => selection.includes(node.id) ? { ...node, ...changes } : node) }); }
+  function changeTextBox(changes) {
+    const previous = current.current.map;
+    save({ ...previous, textBoxes: previous.textBoxes.map(box => selection.includes(box.id) ? { ...box, ...changes } : box) });
+  }
+  function startEdit(item) {
+    editingId.current = item.id;
+    setEdit({ id: item.id, text: item.text || '' });
+    setSelection([item.id]);
+    setSelectedEdge(null);
+  }
+  function finishEdit(commit, text, refocus) {
+    const edited = editingId.current;
+    if (!edited) return;
+    editingId.current = null;
+    setEdit(null);
+    if (commit) {
+      const previous = current.current.map;
+      const key = previous.textBoxes.some(box => box.id === edited) ? 'textBoxes' : 'nodes';
+      save({ ...previous, [key]: previous[key].map(item => item.id === edited ? { ...item, text } : item) });
+    }
+    if (refocus) viewport.current?.focus({ preventScroll: true });
+  }
   function changeEdge(changes) {
     const previous = current.current.map;
     const edges = previous.edges.map(edge => edge.id === selectedEdge ? { ...edge, ...changes } : edge);
@@ -177,19 +215,23 @@ export default function MindMap({ value, onChange }) {
     if (!ids.size) return;
     const nodes = previous.nodes.filter(node => !ids.has(node.id));
     if (!nodes.length) return setMessage('请至少保留一个节点');
-    save({ ...previous, nodes, edges: previous.edges.filter(edge => !ids.has(edge.from) && !ids.has(edge.to)) }); setSelection([]);
+    save({ ...previous, nodes, textBoxes: previous.textBoxes.filter(box => !ids.has(box.id)), edges: previous.edges.filter(edge => !ids.has(edge.from) && !ids.has(edge.to)) }); setSelection([]);
   }
   function duplicate() {
     const previous = current.current.map;
     const selected = previous.nodes.filter(node => selection.includes(node.id));
-    if (!selected.length) return;
+    const selectedBoxes = previous.textBoxes.filter(box => selection.includes(box.id));
+    if (!selected.length && !selectedBoxes.length) return;
     if (previous.nodes.length + selected.length > 500) return setMessage('复制后超过500个节点，请减少选择');
-    const ids = new Map(selected.map(node => [node.id, id()]));
-    const bounds = mapBounds(selected, 0), all = mapBounds(previous.nodes, 50);
-    const copies = selected.map(node => ({ ...node, id: ids.get(node.id), x: node.x - bounds.x + 50, y: node.y - bounds.y + all.y + all.height + 40 }));
-    if (mapBounds(copies).y + mapBounds(copies).height > MAX_MAP_SIZE) return setMessage('已到画布边界，请整理布局后再复制');
+    if (previous.textBoxes.length + selectedBoxes.length > MAX_TEXT_BOXES) return setMessage('复制后超过500个文本框，请减少选择');
+    const ids = new Map([...selected, ...selectedBoxes].map(item => [item.id, id()]));
+    const bounds = mapBounds(selected, 0, selectedBoxes), all = mapBounds(previous.nodes, 50, previous.textBoxes);
+    const copy = item => ({ ...item, id: ids.get(item.id), x: item.x - bounds.x + 50, y: item.y - bounds.y + all.y + all.height + 40 });
+    const copies = selected.map(copy), copiedBoxes = selectedBoxes.map(copy);
+    if (all.y + all.height + bounds.height + 80 > MAX_MAP_SIZE) return setMessage('已到画布边界，请整理布局后再复制');
     const edges = previous.edges.filter(edge => ids.has(edge.from) && ids.has(edge.to)).map(edge => ({ ...edge, id: id(), from: ids.get(edge.from), to: ids.get(edge.to) }));
-    save({ ...previous, nodes: [...previous.nodes, ...copies], edges: [...previous.edges, ...edges] }); setSelection(copies.map(node => node.id)); fit(copies);
+    save({ ...previous, nodes: [...previous.nodes, ...copies], textBoxes: [...previous.textBoxes, ...copiedBoxes], edges: [...previous.edges, ...edges] });
+    setSelection([...ids.values()]); fit(copies, copiedBoxes);
   }
   function arrange() { try { const next = autoLayout(current.current.map, layout); save(next); setMessage('已整理布局，可撤销恢复原位置'); requestAnimationFrame(() => fit(visibleMap(next).nodes)); } catch (error) { setMessage(error.message); } }
   function expand(axis) {
@@ -199,28 +241,36 @@ export default function MindMap({ value, onChange }) {
     save({ ...previous, ...changes }); setMessage('画布已扩展，原节点大小和位置保留，可滚动或拖动画布');
   }
   function coordinate(event) { const rect = svg.current.getBoundingClientRect(); return { x: (event.clientX - rect.left) / current.current.zoom, y: (event.clientY - rect.top) / current.current.zoom }; }
-  function capture(event, state) {
+  function capture(event, state, target = svg.current) {
     event.preventDefault();
     event.stopPropagation();
     viewport.current.focus({ preventScroll: true });
-    drag.current = { ...state, pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY };
-    svg.current.setPointerCapture(event.pointerId);
+    drag.current = { ...state, target, pointerId: event.pointerId, clientX: event.clientX, clientY: event.clientY };
+    target.setPointerCapture(event.pointerId);
   }
   function nodeDown(event, node) {
     if (pinch.current || hand || event.button !== 0) return;
+    viewport.current.focus({ preventScroll: true });
     event.preventDefault(); event.stopPropagation(); pickNode(event, node);
     if (connecting || event.shiftKey) return;
     const view = viewport.current;
     capture(event, { type: 'nodes', before: current.current.map, ids: selection.includes(node.id) ? selection : [node.id],
-      left: view.scrollLeft, top: view.scrollTop, origin: svg.current.getBoundingClientRect(), scrollX: 0, scrollY: 0 });
+      left: view.scrollLeft, top: view.scrollTop, origin: svg.current.getBoundingClientRect(), scrollX: 0, scrollY: 0 }, event.currentTarget);
   }
   function handleDown(event, action) {
     if (pinch.current || hand || event.button !== 0) return;
-    capture(event, { ...action, before: current.current.map });
+    viewport.current.focus({ preventScroll: true });
+    const state = { ...action, before: current.current.map };
+    if (action.type === 'rotate') {
+      const point = coordinate(event), size = textBoxMetrics(action.box);
+      state.center = { x: action.box.x + size.width / 2, y: action.box.y + size.height / 2 };
+      state.startAngle = Math.atan2(point.y - state.center.y, point.x - state.center.x);
+    }
+    capture(event, state);
   }
   function backgroundDown(event) {
     if (event.button !== 0 && event.button !== 1 || pinch.current) return;
-    if (!hand && event.target.closest('.mindmap-node,.mindmap-edge,.map-handle')) return;
+    if (!hand && event.target.closest('.mindmap-node,.mindmap-text-box,.mindmap-edge,.map-handle')) return;
     if (connecting) { setConnectFrom(null); setConnecting(false); return; }
     if (selectArea && !hand && event.button === 0) {
       const start = coordinate(event);
@@ -253,7 +303,7 @@ export default function MindMap({ value, onChange }) {
     return { edge, path: geometry.path, point: movingStart ? geometry.start : geometry.end, target: target?.id };
   }
   function moveNodes(state, dx, dy) {
-    const result = moveMapNodes(state.before, state.ids, (dx + state.scrollX) / zoom, (dy + state.scrollY) / zoom);
+    const result = moveMapItems(state.before, state.ids, (dx + state.scrollX) / zoom, (dy + state.scrollY) / zoom);
     state.next = result.map;
     state.shift = result.shift;
     pendingScroll.current = { left: state.left + result.shift.x * zoom + state.scrollX,
@@ -303,6 +353,13 @@ export default function MindMap({ value, onChange }) {
         y: clamp(point.y - state.center.y, -MAX_MAP_SIZE, MAX_MAP_SIZE) };
       state.next = { ...state.before, edges: state.before.edges.map(edge => edge.id === state.edge.id ? { ...edge, bend } : edge) };
       setDraft(state.next);
+    } else if (state.type === 'rotate') {
+      const delta = (Math.atan2(point.y - state.center.y, point.x - state.center.x) - state.startAngle) * 180 / Math.PI;
+      const degrees = state.box.angle + delta;
+      const angle = textBoxAngle(event.shiftKey ? Math.round(degrees / 15) * 15 : degrees);
+      state.next = normalizeMap({ ...state.before, textBoxes: state.before.textBoxes.map(box =>
+        box.id === state.box.id ? { ...box, angle } : box) });
+      setDraft(state.next);
     } else setPreview(linkTarget(state, point));
   }
   function cancelGesture() {
@@ -313,7 +370,7 @@ export default function MindMap({ value, onChange }) {
     }
     drag.current = null;
     setDraft(null); setArea(null); setPreview(null);
-    if (state && svg.current?.hasPointerCapture(state.pointerId)) svg.current.releasePointerCapture(state.pointerId);
+    if (state?.target.hasPointerCapture(state.pointerId)) state.target.releasePointerCapture(state.pointerId);
   }
   function finish(event) {
     const state = drag.current;
@@ -324,18 +381,19 @@ export default function MindMap({ value, onChange }) {
     if (state.area) {
       const box = state.area;
       setSelectedEdge(null);
-      setSelection(visible.nodes.filter(node => {
-        const size = nodeSize(node);
-        return node.x < box.x + box.width && node.x + size.width > box.x &&
-          node.y < box.y + box.height && node.y + size.height > box.y;
-      }).map(node => node.id));
+      const intersects = rect => rect.x < box.x + box.width && rect.x + rect.width > box.x &&
+        rect.y < box.y + box.height && rect.y + rect.height > box.y;
+      setSelection([
+        ...visible.nodes.filter(node => intersects({ ...node, ...nodeSize(node) })),
+        ...visible.textBoxes.filter(item => intersects(textBoxBounds(item))),
+      ].map(item => item.id));
     }
     if (state.moved && (state.type === 'port' || state.type === 'endpoint')) {
       const { edge, target } = linkTarget(state, coordinate(event));
       if (target) {
         const key = edge.id || id();
-        const edges = connectNodes(state.before.edges, edge.from, edge.to, key, { fromSide: edge.fromSide, toSide: edge.toSide });
-        if (edges === state.before.edges) setMessage('这组连接点已有连线，或已达连线上限');
+        const edges = connectNodes(state.before.edges, edge.from, edge.to, key, { fromSide: edge.fromSide, toSide: edge.toSide }, state.before.nodes);
+        if (edges === state.before.edges) setMessage('请选择不同的起点和终点');
         else {
           save({ ...state.before, edges });
           setSelectedEdge(key); setSelection([]); setMessage('');
@@ -344,7 +402,7 @@ export default function MindMap({ value, onChange }) {
     }
     drag.current = null;
     setDraft(null); setArea(null); setPreview(null);
-    if (svg.current?.hasPointerCapture(event.pointerId)) svg.current.releasePointerCapture(event.pointerId);
+    if (state.target.hasPointerCapture(event.pointerId)) state.target.releasePointerCapture(event.pointerId);
   }
   function touchDown(event) {
     if (event.pointerType !== 'touch') return;
@@ -367,26 +425,49 @@ export default function MindMap({ value, onChange }) {
     const ctrl = event.ctrlKey || event.metaKey;
     if (ctrl && event.key.toLowerCase() === 'z') { event.preventDefault(); event.stopPropagation(); if (event.shiftKey) redo(); else undo(); }
     else if (ctrl && event.key.toLowerCase() === 'y') { event.preventDefault(); event.stopPropagation(); redo(); }
-    else if (ctrl && event.key.toLowerCase() === 'a') { event.preventDefault(); event.stopPropagation(); setSelection(visible.nodes.map(node => node.id)); }
+    else if (ctrl && event.key.toLowerCase() === 'a') { event.preventDefault(); event.stopPropagation(); setSelection([...visible.nodes, ...visible.textBoxes].map(item => item.id)); }
     else if (ctrl && event.key.toLowerCase() === 'd') { event.preventDefault(); event.stopPropagation(); duplicate(); }
     else if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); event.stopPropagation(); remove(); }
     else if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key) && selection.length) {
       event.preventDefault(); const step = event.shiftKey ? 20 : 4, dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0, dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
       const previous = current.current.map;
-      const result = moveMapNodes(previous, selection, dx, dy);
+      const result = moveMapItems(previous, selection, dx, dy);
       shiftViewport(result.shift);
       save(result.map, true, result.shift);
     }
   }
-  function findNode() { const match = visible.nodes.find(node => node.text?.toLocaleLowerCase().includes(query.toLocaleLowerCase())); if (match && query.trim()) { setSelection([match.id]); const size = nodeSize(match); centerAt(match.x + size.width / 2, match.y + size.height / 2, Math.max(.65, zoom)); } else setMessage('没有找到可见的匹配节点，可先展开全部'); }
+  function findNode() {
+    const matches = item => item.text?.toLocaleLowerCase().includes(query.toLocaleLowerCase());
+    const box = visible.textBoxes.find(matches), node = visible.nodes.find(matches);
+    if (!query.trim() || !node && !box) return setMessage('没有找到匹配的节点或文本框，可先展开全部');
+    const item = node || box, size = node ? nodeSize(node) : textBoxMetrics(box);
+    setSelection([item.id]); setSelectedEdge(null);
+    centerAt(item.x + size.width / 2, item.y + size.height / 2, Math.max(.65, zoom));
+  }
+  async function importMap(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const { parseMindMapFile } = await import('./mindMapExport');
+      const next = parseMindMapFile(await file.text());
+      if (!next.nodes.length) throw new Error('导图必须至少有一个节点');
+      if (!confirm('导入后替换当前导图，可撤销恢复，是否继续？')) return;
+      save(next); setSelection([next.nodes[0].id]); setSelectedEdge(null);
+      requestAnimationFrame(() => fit(visibleMap(next).nodes, next.textBoxes));
+      setMessage('导图已导入');
+    } catch (error) { setMessage(error.message); }
+  }
   async function exportMap() { setExporting(true); try { const { exportMindMap } = await import('./mindMapExport'); await exportMindMap(current.current.map, format); setMessage('已导出完整导图（包括折叠内容）'); } catch (error) { setMessage(error.message); } finally { setExporting(false); } }
 
   const editor = <div className={`mindmap mindmap-editor-v2 ${full ? 'mindmap-fullscreen' : ''} ${focus ? 'mindmap-focus' : ''}`} role="region" aria-label="思维导图编辑器" onKeyDown={keyboard}>
     <div className="mindmap-tools">
-      <div className="mindmap-shapes" role="group" aria-label="拖入节点图形">{SHAPES.map(shape => <button key={shape} type="button" draggable title={`拖入${shapeNames[shape]}节点；点击也可添加`} aria-label={`添加${shapeNames[shape]}节点`} onDragStart={event => event.dataTransfer.setData('application/x-yingxing-map-shape', shape)} onClick={() => add(shape)}><span className={`mindmap-shape-icon shape-${shape}`}/>{shapeNames[shape]}</button>)}</div>
+      <div className="mindmap-shapes" role="group" aria-label="拖入节点图形">{SHAPES.map(shape => <button key={shape} type="button" draggable title={`拖入${shapeNames[shape]}节点，或点击添加`} aria-label={`添加${shapeNames[shape]}节点`} onDragStart={event => event.dataTransfer.setData(dragShape, shape)} onClick={() => add(shape)}><span className={`mindmap-shape-icon shape-${shape}`}/>{shapeNames[shape]}</button>)}
+        <button type="button" draggable title="拖到画布指定位置，或点击添加" aria-label="添加文本框" onDragStart={event => event.dataTransfer.setData(dragShape, 'text-box')} onClick={() => add('text-box')}><Type size={16}/>文本框</button>
+      </div>
       <button type="button" className={connecting ? 'active' : ''} aria-label="连接节点" aria-pressed={connecting} onClick={() => { setHand(false); setSelectArea(false); setConnecting(!connecting); setConnectFrom(null); setSelectedEdge(null); }}><Link2 size={16}/>连线</button>
-      <button type="button" aria-label="复制选中节点" disabled={!selection.length} onClick={duplicate}><Copy size={16}/></button>
-      <button type="button" aria-label={selectedEdge ? '删除连接线' : '删除节点'} disabled={!selectedEdge && !selection.length} onClick={remove}><Trash2 size={16}/></button>
+      <button type="button" aria-label={chosenBox ? '复制选中文本框' : '复制选中节点'} disabled={!selection.length} onClick={duplicate}><Copy size={16}/></button>
+      <button type="button" aria-label={selectedEdge ? '删除连接线' : chosenBox ? '删除文本框' : '删除节点'} disabled={!selectedEdge && !selection.length} onClick={remove}><Trash2 size={16}/></button>
       <button type="button" aria-label="撤销导图操作" disabled={!history.current.past.length} onClick={undo}><Undo2 size={16}/></button><button type="button" aria-label="重做导图操作" disabled={!history.current.future.length} onClick={redo}><Redo2 size={16}/></button>
       <button type="button" aria-pressed={focus} onClick={() => setFocus(!focus)}>{focus ? '显示全部工具' : '专注画布'}</button>
       <button type="button" className="mindmap-expand" aria-label={full ? '退出全屏' : '全屏编辑'} onClick={() => setFull(!full)}>{full ? <Minimize2 size={16}/> : <Maximize2 size={16}/>}</button>
@@ -411,37 +492,62 @@ export default function MindMap({ value, onChange }) {
         <label>颜色<input type="color" aria-label="连接线颜色" value={chosenEdge.color || '#618e90'} onChange={event => changeEdge({ color: event.target.value })}/></label>
         <label>粗细<input type="range" aria-label="连接线粗细" min="1" max="8" value={chosenEdge.width || 2} onChange={event => changeEdge({ width: Number(event.target.value) })}/></label>
         <label><input type="checkbox" aria-label="连接线箭头" checked={!!chosenEdge.arrow} onChange={event => changeEdge({ arrow: event.target.checked })}/>箭头</label><label><input type="checkbox" aria-label="连接线虚线" checked={!!chosenEdge.dashed} onChange={event => changeEdge({ dashed: event.target.checked })}/>虚线</label>
+      </> : chosenBox ? <>
+        <label className="map-text-field">文本框文字<textarea aria-label="文本框文字" maxLength={1000} value={chosenBox.text} onChange={event => changeTextBox({ text: event.target.value })}/></label>
+        <label>角度<input key={`${chosenBox.id}:${chosenBox.angle}`} type="number" step="0.1" aria-label="文本框角度" defaultValue={chosenBox.angle}
+          onBlur={event => {
+            const angle = event.currentTarget.valueAsNumber;
+            if (Number.isFinite(angle)) changeTextBox({ angle: textBoxAngle(angle) });
+            event.currentTarget.value = Number.isFinite(angle) ? textBoxAngle(angle) : chosenBox.angle;
+          }} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); } }}/><span>°</span></label>
+        <label>宽度<input type="number" aria-label="文本框宽度" min={86} max={640} value={chosenBox.width} onChange={event => { const width = event.target.valueAsNumber; if (width >= 86 && width <= 640) changeTextBox({ width }); }}/></label>
+        <label>字号<input type="number" aria-label="文本框字号" min={12} max={28} value={chosenBox.fontSize} onChange={event => { const fontSize = event.target.valueAsNumber; if (fontSize >= 12 && fontSize <= 28) changeTextBox({ fontSize }); }}/></label>
+        <label>文字色<input type="color" aria-label="文本框文字色" value={chosenBox.textColor || '#254c50'} onChange={event => changeTextBox({ textColor: event.target.value })}/></label>
+        <label>底色<input type="color" aria-label="文本框底色" value={chosenBox.fill || '#ffffff'} onChange={event => changeTextBox({ fill: event.target.value })}/></label>
+        {chosenBox.fill && <button type="button" onClick={() => changeTextBox({ fill: undefined })}>透明底色</button>}
+        <label><input type="checkbox" checked={!!chosenBox.border} onChange={event => changeTextBox({ border: event.target.checked })}/>边框</label>
+        <label><input type="checkbox" checked={!!chosenBox.bold} onChange={event => changeTextBox({ bold: event.target.checked })}/>加粗</label>
       </> : chosen ? <>
-        <label className="map-text-field">节点文字<textarea ref={titleInput} aria-label="节点文字" maxLength={1000} value={chosen.text || ''} onChange={event => changeNode({ text: event.target.value })}/></label>
+        <label className="map-text-field">节点文字<textarea aria-label="节点文字" maxLength={1000} value={chosen.text || ''} onChange={event => changeNode({ text: event.target.value })}/></label>
         <label>形状<select aria-label="节点形状" value={chosen.shape || 'rectangle'} onChange={event => changeNode({ shape: event.target.value })}>{SHAPES.map(shape => <option key={shape} value={shape}>{shapeNames[shape]}</option>)}</select></label>
         <label>宽度<input type="number" aria-label="节点宽度" min={86} max={640} value={chosen.width || nodeSize(chosen).width} onChange={event => { const width = Number(event.target.value); if (width >= 86 && width <= 640) changeNode({ width }); }}/></label>
         <label>字号<input type="number" aria-label="节点字号" min={12} max={28} value={chosen.fontSize || 15} onChange={event => { const fontSize = Number(event.target.value); if (fontSize >= 12 && fontSize <= 28) changeNode({ fontSize }); }}/></label>
         <label>底色<input type="color" aria-label="节点底色" value={chosen.fill || '#ffffff'} onChange={event => changeNode({ fill: event.target.value })}/></label><label>文字色<input type="color" aria-label="节点文字色" value={chosen.textColor || '#254c50'} onChange={event => changeNode({ textColor: event.target.value })}/></label><label>边框<input type="color" aria-label="节点边框色" value={chosen.color || '#83aaa9'} onChange={event => changeNode({ color: event.target.value })}/></label>
         <button type="button" className={chosen.bold ? 'active' : ''} onClick={() => changeNode({ bold: !chosen.bold })}>加粗节点</button><button type="button" onClick={() => changeNode({ collapsed: !chosen.collapsed })}>{chosen.collapsed ? '展开选中分支' : '折叠选中分支'}</button>
-      </> : <span>点击节点或连线编辑；Shift点选可多选，双击节点编辑文字。</span>}
-      {selection.length > 1 && <span>已选择{selection.length}个节点，样式修改将应用到全部选择。</span>}
+      </> : <span>双击节点或文本框修改文字，点击连线查看属性。</span>}
+      {selection.length > 1 && <span>已选择{selection.length}项</span>}
       {connecting && <span className="mindmap-connect-status">{connectFrom ? '选择终点节点' : '选择起点节点'}<button type="button" aria-label="取消连线" onClick={() => { setConnecting(false); setConnectFrom(null); }}><X size={14}/></button></span>}
     </div>
     <div className="mindmap-tools mindmap-file-tools"><div className="map-search"><input aria-label="查找导图节点" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); findNode(); } }}/><button type="button" aria-label="定位匹配节点" onClick={findNode}><Search size={15}/></button></div><button type="button" onClick={() => { save({ ...current.current.map, nodes: current.current.map.nodes.map(node => ({ ...node, collapsed: false })) }); }}>展开全部</button>
       <select aria-label="导图导出格式" value={format} onChange={event => setFormat(event.target.value)}><option value="svg">SVG矢量图</option><option value="png">PNG图片</option><option value="json">JSON可编辑文件</option></select><button type="button" disabled={exporting} onClick={exportMap}><Download size={15}/>{exporting ? '正在导出' : '导出导图'}</button><button type="button" data-assistant-file="" onClick={() => fileInput.current.click()}><Upload size={15}/>导入导图</button>
-      <input type="file" hidden ref={fileInput} accept=".json,application/json" onChange={async event => { const file = event.target.files?.[0]; event.target.value = ''; if (!file) return; try { if (file.size > 2_000_000) throw new Error('导图文件不能超过2MB'); const { parseMindMapFile } = await import('./mindMapExport'); const next = parseMindMapFile(await file.text()); if (!next.nodes.length) throw new Error('导图必须至少有一个节点'); if (!confirm('导入后替换当前导图，可撤销恢复，是否继续？')) return; save(next); setSelection([next.nodes[0].id]); setSelectedEdge(null); requestAnimationFrame(() => fit(next.nodes)); setMessage('导图已导入'); } catch (error) { setMessage(error.message); } }}/>
+      <input type="file" hidden ref={fileInput} accept=".json,application/json" onChange={importMap}/>
     </div>
-    <div className="map-summary"><span>{map.nodes.length}个节点 · {map.edges.length}条线 · 画布{Math.ceil(map.width)} × {Math.ceil(map.height)}{visible.hiddenCount ? ` · 已折叠${visible.hiddenCount}个节点` : ''}</span>{overlaps && <button type="button" onClick={arrange}>检测到重叠，点击自动排版</button>}</div>
+    <div className="map-summary"><span>{map.nodes.length}个节点 · {map.edges.length}条线{map.textBoxes.length > 0 && ` · ${map.textBoxes.length}个文本框`} · 画布{Math.ceil(map.width)} × {Math.ceil(map.height)}{visible.hiddenCount ? ` · 已折叠${visible.hiddenCount}个节点` : ''}</span>{overlaps && <button type="button" onClick={arrange}>检测到重叠，点击自动排版</button>}</div>
     {message && <p className="map-feedback" role="status">{message}</p>}
     <div ref={viewport} className="mindmap-viewport" tabIndex={0} aria-label="导图视区" onPointerDownCapture={touchDown} onPointerMoveCapture={touchMove} onPointerUpCapture={touchUp} onPointerCancelCapture={touchUp}>
       <div className="mindmap-stage" onPointerDown={backgroundDown}
         style={{ width: display.width * zoom + viewSize.width, height: display.height * zoom + viewSize.height, padding: `${viewSize.height / 2}px ${viewSize.width / 2}px` }}
-        onDragOver={event => { if ([...event.dataTransfer.types].includes('application/x-yingxing-map-shape')) event.preventDefault(); }}
-        onDrop={event => { const shape = event.dataTransfer.getData('application/x-yingxing-map-shape'); if (SHAPES.includes(shape)) { event.preventDefault(); add(shape, coordinate(event)); } }}>
+        onDragOver={event => { if ([...event.dataTransfer.types].includes(dragShape)) event.preventDefault(); }}
+        onDrop={event => { const shape = event.dataTransfer.getData(dragShape); if (SHAPES.includes(shape) || shape === 'text-box') { event.preventDefault(); add(shape, coordinate(event)); } }}>
         <svg ref={svg} style={{ width: display.width * zoom, height: display.height * zoom }} width={display.width * zoom} height={display.height * zoom} viewBox={`0 0 ${display.width} ${display.height}`} aria-label="思维导图画布"
           onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}>
           <rect width={map.width} height={map.height} fill="transparent"/>
-          <MapElements nodes={visible.nodes} edges={visible.edges} selected={selection} selectedEdge={selectedEdge} search={query} interactive zoom={zoom} onHandle={handleDown} preview={preview} showPorts={!hand && !connecting && !selectArea} onNodeDown={nodeDown} onNodeDoubleClick={() => { titleInput.current?.focus(); titleInput.current?.select(); }} onNodeKey={(event, node) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pickNode(event, node); } }} onEdge={edge => { setSelectedEdge(edge); setSelection([]); setConnecting(false); }} onFold={node => { const previous = current.current.map; save({ ...previous, nodes: previous.nodes.map(item => item.id === node.id ? { ...item, collapsed: !item.collapsed } : item) }); }}/>
+          <MapElements nodes={visible.nodes} edges={visible.edges} textBoxes={visible.textBoxes} selected={selection}
+            selectedEdge={selectedEdge} search={query} interactive zoom={zoom} onHandle={handleDown} preview={preview}
+            showPorts={!hand && !connecting && !selectArea} onNodeDown={nodeDown}
+            edit={edit} onEditChange={text => setEdit(current => current && { ...current, text })} onEditFinish={finishEdit}
+            onNodeDoubleClick={node => { if (!hand && !connecting) startEdit(node); }}
+            onNodeKey={(event, node) => {
+              if (event.key === 'F2') { event.preventDefault(); startEdit(node); }
+              if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pickNode(event, node); }
+            }}
+            onEdge={edge => { setSelectedEdge(edge); setSelection([]); setConnecting(false); }}
+            onFold={node => { const previous = current.current.map; save({ ...previous, nodes: previous.nodes.map(item => item.id === node.id ? { ...item, collapsed: !item.collapsed } : item) }); }}/>
           {area && <rect x={area.x} y={area.y} width={area.width} height={area.height} fill="#237f7a22" stroke="#237f7a" strokeDasharray="5 3" pointerEvents="none"/>}
         </svg>
       </div>
     </div>
-    <small className="map-hint">拖动节点边缘圆点连线 · 选中线后拖两端改接，拖黄点调整路径 · 空白处拖动平移 · Ctrl/⌘+滚轮缩放 · 触屏双指缩放 · Shift点选/框选多选 · 方向键微调 · Ctrl/⌘+D复制 · Ctrl/⌘+Z撤销</small>
+    <small className="map-hint">双击节点或文本框编辑文字，Enter 保存，Shift+Enter 换行 · 拖文本框上方手柄旋转 · 拖节点边缘圆点连线 · 空白处拖动平移 · Ctrl/⌘+滚轮或双指缩放 · Shift点选/框选多选 · 方向键微调 · Ctrl/⌘+Z撤销</small>
   </div>;
   return full ? createPortal(editor, document.body) : editor;
 }

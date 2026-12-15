@@ -1,6 +1,6 @@
 import { connectorGeometry, portPoint, SIDES } from './mapConnectors.js';
-import { useId } from 'react';
-import { nodeFontSize, nodeSize, nodeTextLines, wrapMapText } from './mindMapModel';
+import { useEffect, useId, useRef } from 'react';
+import { nodeFontSize, nodeSize, nodeTextLines, textBoxMetrics, wrapMapText } from './mindMapModel';
 
 export const mapColor = (value, fallback) => /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
 export function MapNodeShape({ node }) {
@@ -12,11 +12,33 @@ export function MapNodeShape({ node }) {
   return <rect width={width} height={height} rx={6} {...attrs}/>;
 }
 
-export function MapElements({ nodes, edges, selected = [], selectedEdge, search = '', onNodeDown, onNodeDoubleClick, onNodeKey, onEdge, onFold, onHandle, preview, showPorts, zoom = 1, interactive = false }) {
+function MapInlineEditor({ edit, width, height, font, onChange, onFinish }) {
+  const input = useRef(null);
+  const composing = useRef(false);
+  useEffect(() => { input.current.focus(); input.current.select(); }, []);
+  return <foreignObject width={width} height={height} className="map-inline-editor" onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+    <textarea ref={input} aria-label="画布文字编辑" value={edit.text} maxLength={1000}
+      style={{ fontSize: font }} onChange={event => onChange(event.target.value)}
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={() => { composing.current = false; }}
+      onBlur={event => onFinish(true, event.currentTarget.value)}
+      onKeyDown={event => {
+        event.stopPropagation();
+        if (composing.current || event.nativeEvent.isComposing) return;
+        if (event.key === 'Escape' || event.key === 'Enter' && !event.shiftKey) {
+          event.preventDefault();
+          onFinish(event.key !== 'Escape', event.currentTarget.value, true);
+        }
+      }}/>
+  </foreignObject>;
+}
+
+export function MapElements({ nodes, edges, textBoxes = [], selected = [], selectedEdge, search = '', onNodeDown, onNodeDoubleClick, onNodeKey, onEdge, onFold, onHandle, preview, showPorts, zoom = 1, interactive = false, edit, onEditChange, onEditFinish }) {
   const marker = 'map-arrow-' + useId().replace(/:/g, '');
   const boxes = nodes.map(node => ({ ...node, ...nodeSize(node) }));
   const lookup = new Map(boxes.map(node => [node.id, node]));
   const active = interactive && edges.find(edge => edge.id === selectedEdge);
+  const outgoing = new Set(edges.map(edge => edge.from));
   const geometry = active && connectorGeometry(lookup.get(active.from), lookup.get(active.to), active, boxes);
   const radius = 6 / Math.max(zoom, .45);
   function handle(position, label, action) {
@@ -26,6 +48,15 @@ export function MapElements({ nodes, edges, selected = [], selectedEdge, search 
       <circle r={radius * 1.9} fill="transparent"/>
       <circle r={radius} strokeWidth={radius / 3} stroke="#117d78" fill={action.type === 'bend' ? '#ffca6b' : '#fff'}/>
     </g>;
+  }
+  function itemEvents(item, label, selected) {
+    return interactive ? { role: 'button', tabIndex: 0, 'aria-label': label, 'aria-pressed': selected,
+      onPointerDown: event => onNodeDown?.(event, item),
+      onDoubleClick: () => onNodeDoubleClick?.(item), onKeyDown: event => onNodeKey?.(event, item) } : {};
+  }
+  function inlineEditor(item, width, height, font) {
+    return edit?.id === item.id && <MapInlineEditor key={item.id} edit={edit} width={width}
+      height={Math.max(44, height)} font={font} onChange={onEditChange} onFinish={onEditFinish}/>;
   }
   return <>
     <defs><marker id={marker} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="context-stroke"/></marker></defs>
@@ -43,15 +74,38 @@ export function MapElements({ nodes, edges, selected = [], selectedEdge, search 
     {nodes.map(node => {
       const { width, height } = nodeSize(node), lines = nodeTextLines(node), font = nodeFontSize(node);
       const highlighted = selected.includes(node.id), matched = search && node.text?.toLocaleLowerCase().includes(search.toLocaleLowerCase());
-      const hasEdges = edges.some(edge => edge.from === node.id);
-      return <g key={node.id} transform={`translate(${node.x} ${node.y})`} className="mindmap-node" {...(interactive ? { role: 'button', tabIndex: 0, 'aria-label': `节点：${node.text || '未命名'}`, 'aria-pressed': highlighted, onPointerDown: event => onNodeDown?.(event, node), onDoubleClick: () => onNodeDoubleClick?.(node), onKeyDown: event => onNodeKey?.(event, node) } : {})}>
+      const hasEdges = outgoing.has(node.id);
+      return <g key={node.id} transform={`translate(${node.x} ${node.y})`} className="mindmap-node" {...itemEvents(node, `节点：${node.text || '未命名'}`, highlighted)}>
         {(highlighted || matched) && <rect x="-5" y="-5" width={width + 10} height={height + 10} rx="8" fill="none" stroke={highlighted ? '#176d72' : '#e6a334'} strokeWidth="3" strokeDasharray={matched && !highlighted ? '6 3' : undefined}/>}
         <MapNodeShape node={node}/>
         <text textAnchor="middle" fill={mapColor(node.textColor, '#254c50')} fontSize={font} fontWeight={node.bold ? 700 : 400} fontFamily="Segoe UI,Microsoft YaHei,sans-serif" pointerEvents="none">{lines.map((line, index) => <tspan key={index} x={width / 2} y={height / 2 + (index - (lines.length - 1) / 2) * font * 1.35 + font * .34}>{line}</tspan>)}</text>
         {interactive && (hasEdges || node.collapsed) && <g role="button" tabIndex={0} aria-label={`${node.collapsed ? '展开' : '折叠'}分支：${node.text}`} onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); onFold?.(node); }} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.stopPropagation(); event.preventDefault(); onFold?.(node); } }}><circle cx={width + 14} cy={8} r="11" fill="#fff" stroke="#79aaa8"/><text x={width + 14} y={13} textAnchor="middle" fontSize="17" fill="#23686b">{node.collapsed ? '+' : '−'}</text></g>}
+        {inlineEditor(node, width, height, font)}
       </g>;
     })}
-    {interactive && showPorts && boxes.filter(box => selected.includes(box.id) || preview?.target === box.id).map(box =>
+    {textBoxes.map(box => {
+      const { width, height, lines, font } = textBoxMetrics(box);
+      const selectedBox = selected.includes(box.id);
+      const matched = search && box.text.toLocaleLowerCase().includes(search.toLocaleLowerCase());
+      if (!interactive && !box.text && !box.fill && !box.border) return null;
+      return <g key={box.id} className="mindmap-text-box" transform={`translate(${box.x} ${box.y}) rotate(${box.angle} ${width / 2} ${height / 2})`}
+        {...itemEvents(box, `文本框：${box.text || '空白'}`, selectedBox)}>
+        <rect width={width} height={height} rx="4" fill={mapColor(box.fill, interactive ? 'transparent' : 'none')}
+          stroke={selectedBox ? '#176d72' : matched ? '#e6a334' : box.border ? '#83aaa9' : 'none'}
+          strokeWidth="2" strokeDasharray={selectedBox || matched ? '5 3' : undefined}/>
+        <text fill={mapColor(box.textColor, !box.text ? '#66858a' : '#254c50')} fontSize={font}
+          fontWeight={box.bold ? 700 : 400} fontFamily="Segoe UI,Microsoft YaHei,sans-serif" pointerEvents="none">
+          {(box.text || !interactive ? lines : ['文本框']).map((line, index) =>
+            <tspan key={index} x="12" y={12 + font + index * font * 1.35}>{line}</tspan>)}
+        </text>
+        {interactive && selectedBox && showPorts && edit?.id !== box.id && <>
+          <path d={`M ${width / 2} 0 V ${-22 / Math.max(zoom, .45)}`} stroke="#117d78" pointerEvents="none"/>
+          {handle({ x: width / 2, y: -22 / Math.max(zoom, .45) }, '拖动旋转文本框，按住 Shift 可按 15° 调整', { type: 'rotate', box })}
+        </>}
+        {inlineEditor(box, width, height, font)}
+      </g>;
+    })}
+    {interactive && showPorts && boxes.filter(box => (selected.includes(box.id) && edit?.id !== box.id) || preview?.target === box.id).map(box =>
       <g key={box.id} className="map-ports">
         {SIDES.map(side => handle(portPoint(box, side), '从' + (box.text || '未命名') + { top: '上', bottom: '下', left: '左', right: '右' }[side] + '侧连线',
           { type: 'port', node: box.id, side }))}

@@ -48,3 +48,24 @@
 .mindmap-editor-v2 .map-bend { cursor: move; }
 .mindmap-editor-v2 .map-handle:hover circle:last-child { fill: #93e5d4; }
 .mindmap-editor-v2 .mindmap-edge { cursor: pointer; }
+.mindmap-editor-v2 .mindmap-text-box { cursor: move; user-select: none; }
+.mindmap-editor-v2 .mindmap-text-box:focus-visible { outline: none; }
+.mindmap-editor-v2 .mindmap-text-box:focus-visible > rect { stroke: #1b8580; stroke-dasharray: 5 3; }
+.mindmap-editor-v2 .map-rotate { cursor: grab; }
+.mindmap-editor-v2 .map-inline-editor textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding: 6px 10px;
+  border: 2px solid #176d72;
+  border-radius: 4px;
+  background: #fff;
+  color: #254c50;
+  font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  line-height: 1.35;
+  resize: none;
+  user-select: text;
+}

@@ -4,7 +4,7 @@
 
 源笔记是一款面向学生和研究者的本地学习笔记应用。电脑上可导入 PDF、Word 和 PPT，Android 手机和平板可直接导入 PDF。离线就能阅读、手写和批注。接入自己的模型 API 后，还可以请助手按页整理资料。
 
-**[下载 Windows 版](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-15-map-connectors/YuanNotes-Windows-Setup-0.3.15.exe) · [下载 Android APK](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-15-map-connectors/YuanNotes-Android-offline-0.4.13.apk) · [安装教程](docs/使用指南.md) · [运行网页版](#从源码运行网页版)**
+**[下载 Windows 版](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-15-map-text-boxes/YuanNotes-Windows-Setup-0.3.16.exe) · [下载 Android APK](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-13/YuanNotes-Android-offline-0.4.13.apk) · [安装教程](docs/使用指南.md) · [运行网页版](#从源码运行网页版)**
 
 ![左侧阅读原文，右侧打开对应页的智能笔记](docs/项目介绍/images/02-原文与智能笔记.png)
 
@@ -16,7 +16,7 @@
 
 **试试智能助手**　打开一篇论文，输入「把第 5 页翻译成中文，写进该页笔记」。你可以逐步查看它读了哪一页、写入了哪条笔记。在「学习记录」里还可以保存「每个公式后解释变量」这样的偏好，供以后的任务参考。[助手指令与示例](docs/智能助手使用指南.md)
 
-当前下载为 Windows **0.3.15** 和 Android **0.4.13-offline** 预览版。网页版支持自行部署，AI 生成与助手需要联网，调用费用由所选模型服务商收取。[版本说明](https://github.com/kaituozher11-png/yuan-notes/releases/tag/preview-2026-12-15-map-connectors) · [全部功能](#功能介绍) · [常见问题](docs/常见问题与注意事项.md)
+当前下载为 Windows **0.3.16** 和 Android **0.4.13-offline** 预览版。导图文本框和节点双击编辑适用于 Windows 0.3.16 及当前源码网页版。AI 生成与助手需要联网，调用费用由所选模型服务商收取。[版本说明](docs/预览版说明.md) · [全部功能](#功能介绍) · [常见问题](docs/常见问题与注意事项.md)
 
 ## 下载与安装
 
@@ -24,16 +24,16 @@
 
 | 使用设备 | 下载或运行入口 | 支持导入 | 使用条件 |
 | --- | --- | --- | --- |
-| Windows 10/11 x64 电脑 | [下载安装包 .exe](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-15-map-connectors/YuanNotes-Windows-Setup-0.3.15.exe) | PDF、Word/DOCX、PPT/PPTX；单文件不超过 100 MB | 另装 Poppler；Word/PPT 还需转换工具，见下文 |
-| Android 8.0 及以上手机、平板 | [下载离线测试 APK](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-15-map-connectors/YuanNotes-Android-offline-0.4.13.apk) | PDF；单文件不超过 100 MB | 本地阅读和编辑无需连接电脑或同一 Wi-Fi |
+| Windows 10/11 x64 电脑 | [下载安装包 .exe](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-15-map-text-boxes/YuanNotes-Windows-Setup-0.3.16.exe) | PDF、Word/DOCX、PPT/PPTX；单文件不超过 100 MB | 另装 Poppler；Word/PPT 还需转换工具，见下文 |
+| Android 8.0 及以上手机、平板 | [下载离线测试 APK](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-13/YuanNotes-Android-offline-0.4.13.apk) | PDF；单文件不超过 100 MB | 本地阅读和编辑无需连接电脑或同一 Wi-Fi |
 | 本机网页版 | [按源码运行步骤启动](#从源码运行网页版) | 与桌面服务相同 | Node.js 24+；浏览器打开本机地址，服务需保持运行 |
 | 自行部署的多用户网页版 | [部署说明](docs/网页版部署说明.md) | 由服务器提供文档转换 | 需要自行配置服务器和 HTTPS，当前没有官方托管服务 |
 
-[完整发布页](https://github.com/kaituozher11-png/yuan-notes/releases/tag/preview-2026-12-15-map-connectors)包含 Windows 安装包、Android APK 和 SHA256 校验文件。[全部历史版本](https://github.com/kaituozher11-png/yuan-notes/releases)可用于查看更新记录。macOS、Linux 和 iOS 暂未提供安装包。
+各平台的发布页提供安装包和 SHA256 校验文件。[Windows 发布](https://github.com/kaituozher11-png/yuan-notes/releases/tag/preview-2026-12-15-map-text-boxes) · [Android 发布](https://github.com/kaituozher11-png/yuan-notes/releases/tag/preview-2026-12-13) · [全部历史版本](https://github.com/kaituozher11-png/yuan-notes/releases)。macOS、Linux 和 iOS 暂未提供安装包。
 
 ### Windows 安装
 
-1. 下载 `YuanNotes-Windows-Setup-0.3.15.exe`，运行安装程序并选择安装位置。安装后从开始菜单打开“源笔记”。普通用户使用安装包不需要先装 Node.js。
+1. 下载 `YuanNotes-Windows-Setup-0.3.16.exe`，运行安装程序并选择安装位置。安装后从开始菜单打开“源笔记”。普通用户使用安装包不需要先装 Node.js。
 2. 安装 [Poppler for Windows](https://github.com/oschwartz10612/poppler-windows/releases)，把含 `pdfinfo.exe`、`pdftotext.exe`、`pdftoppm.exe` 的文件夹加入用户 `Path`，再重新打开源笔记。这是第三方维护的 Windows 发行版；本项目没有内置这些工具。
 3. 导入 Word/PPT 时，再安装 [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/)，确保 `soffice.com` 可用。Windows 的 Word 文档还会优先尝试使用已安装的 Microsoft Word；PDF 不需要安装 Office。
 4. 先导入一份小 PDF 检查翻页、图片和保存；复杂 Word、MathType 公式或课件建议先自行导出 PDF，检查无误后导入。
@@ -97,12 +97,13 @@ APK 是测试构建，尚未在所有厂商设备和实体平板上验证。Andr
 使用独立画布整理概念、方法与关系，适合论文梳理、章节复习和知识网络。
 
 - 画布可加宽、加高，支持全屏、专注模式、平移、缩放、适应内容和双指缩放。
-- 长方形、正方形、圆形、椭圆形、菱形节点；文字自动换行，可设置宽度、字号、颜色和粗体。
-- 节点自由连线，连线可写文字，支持曲线、直线、折线、箭头、虚线、颜色和粗细。
+- 双击长方形、正方形、圆形、椭圆形或菱形节点，可直接在画布内修改文字。
+- 自由文本框支持拖动位置、旋转、调整宽度、字号、颜色、底色和边框。
+- 节点连线数量无固定上限，同一对节点之间可以添加多条线。连线可写文字，支持曲线、直线、折线、箭头、虚线、颜色和粗细。
 - 两侧紧凑、向右树形、向下树形、网格自动排版；支持多选、框选、成组移动、复制内部连线、撤销/重做、折叠和搜索。
 - 完整导出 SVG、PNG、JSON，包括折叠内容；JSON 可重新导入继续编辑。
 
-画布最大 32000 × 32000，JSON 导入最多 500 节点、1500 连线、2 MB。PNG 会限制像素以控制内存，超大图建议导出 SVG。节点内暂不提供结构化公式排版，也不支持直接导入 Xmind 等原生格式。详见[思维导图使用指南](docs/思维导图使用指南.md)。
+画布最大 32000 × 32000，每张图支持最多 500 个节点和 500 个文本框。PNG 会限制像素以控制内存，超大图建议导出 SVG。节点内暂不提供结构化公式排版，也不支持直接导入 Xmind 等原生格式。详见[思维导图使用指南](docs/思维导图使用指南.md)。
 
 ![扩展后的导图编辑器，演示内容](docs/images/思维导图-紧凑布局.png)
 
@@ -226,6 +227,6 @@ npm run build   # 生产网页构建
 
 在 [GitHub Issues](https://github.com/kaituozher11-png/yuan-notes/issues) 提交问题或建议。请说明设备/系统、应用版本、文件类型、操作步骤、预期结果和实际情况，并附不含敏感信息的截图；可复现样例更有助于定位。不要公开 API 密钥、保护口令、登录密码或他人资料。
 
-本页对应 Windows 0.3.15 / Android 0.4.13-offline；旧截图和归档材料的外观可能与当前版本不同，功能和安装说明以本页及当前 Markdown 指南为准。
+本页对应 Windows 0.3.16 / Android 0.4.13-offline；旧截图和归档材料的外观可能与当前版本不同，功能和安装说明以本页及当前 Markdown 指南为准。
 
 

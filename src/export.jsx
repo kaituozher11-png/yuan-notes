@@ -20,7 +20,7 @@ function DrawingPrint({ strokes = [], height }) {
 }
 function MindMapPrint(value) {
   const map = normalizeMap(value), bounds = mapExportBounds(map);
-  return <svg viewBox={`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`} className="mindmap-print" aria-label="思维导图"><rect x={bounds.x} y={bounds.y} width={bounds.width} height={bounds.height} fill="white"/><MapElements nodes={map.nodes} edges={map.edges}/></svg>;
+  return <svg viewBox={`${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`} className="mindmap-print" aria-label="思维导图"><rect x={bounds.x} y={bounds.y} width={bounds.width} height={bounds.height} fill="white"/><MapElements nodes={map.nodes} edges={map.edges} textBoxes={map.textBoxes}/></svg>;
 }
 function RichPrintNode({ node }) {
   const children = (node.content || []).map((child, index) => <RichPrintNode node={child} key={index}/>);
