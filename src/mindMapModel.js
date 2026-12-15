@@ -1,3 +1,5 @@
+import { connectorGeometry, validRouting } from './mapConnectors.js';
+
 export const MAP_WIDTH = 1200;
 export const MAP_HEIGHT = 700;
 export const MAX_MAP_SIZE = 32000;
@@ -57,9 +59,44 @@ export function normalizeMap(value) {
   const edges = rawEdges.filter(edge => edge && ids.has(edge.from) && ids.has(edge.to) && edge.from !== edge.to && !edgeIds.has(edge.id) && edgeIds.add(edge.id));
   return { nodes, edges, ...mapDimensions({ nodes, width: value?.width, height: value?.height }) };
 }
-export function connectNodes(edges, from, to, id) {
-  if (!from || !to || from === to || edges.some(edge => (edge.from === from && edge.to === to) || (edge.from === to && edge.to === from))) return edges;
-  return [...edges, { id, from, to, text: '', style: 'curve', color: '#618e90', width: 2 }];
+export function connectNodes(edges, from, to, id, ports = {}) {
+  const before = edges.find(edge => edge.id === id);
+  if (!from || !to || from === to || (!before && edges.length >= 1500)) return edges;
+  const next = { text: '', style: 'curve', color: '#618e90', width: 2, ...before, ...ports, id, from, to };
+  const side = value => value || 'auto';
+  const duplicate = edges.some(edge => edge.id !== id && (
+    edge.from === from && edge.to === to && side(edge.fromSide) === side(next.fromSide) && side(edge.toSide) === side(next.toSide) ||
+    edge.from === to && edge.to === from && side(edge.fromSide) === side(next.toSide) && side(edge.toSide) === side(next.fromSide)
+  ));
+  if (duplicate) return edges;
+  return before ? edges.map(edge => edge.id === id ? next : edge) : [...edges, next];
+}
+
+// Rebase all coordinates together when growing left/up. The viewport compensates
+// by the same distance so only the selected nodes move on screen.
+export function moveMapNodes(map, ids, dx, dy) {
+  const selected = new Set(ids);
+  const moving = map.nodes.filter(node => selected.has(node.id));
+  if (!moving.length) return { map, shift: { x: 0, y: 0 } };
+  const fixed = map.nodes.filter(node => !selected.has(node.id));
+  const group = mapBounds(moving, 0), rest = fixed.length && mapBounds(fixed, 0);
+  function axis(start, size, otherEnd, delta) {
+    const limit = MAX_MAP_SIZE - 40;
+    const space = Math.max(0, limit - otherEnd);
+    const travel = clamp(delta, -start - space, limit - start - size);
+    const extra = start + travel < 12 && travel < 0 ? 256 - start - travel : 0;
+    const shift = Math.max(0, Math.min(Math.ceil(extra), space, limit - start - travel - size));
+    return { travel, shift };
+  }
+  const x = axis(group.x, group.width, rest && rest.x + rest.width, dx);
+  const y = axis(group.y, group.height, rest && rest.y + rest.height, dy);
+  const nodes = map.nodes.map(node => ({
+    ...node,
+    x: node.x + x.shift + (selected.has(node.id) ? x.travel : 0),
+    y: node.y + y.shift + (selected.has(node.id) ? y.travel : 0),
+  }));
+  const dimensions = mapDimensions({ nodes, width: map.width + x.shift, height: map.height + y.shift });
+  return { map: { ...map, nodes, ...dimensions }, shift: { x: x.shift, y: y.shift } };
 }
 export function placeNode(x, y, node = {}, canvas = { width: MAP_WIDTH, height: MAP_HEIGHT }) {
   const size = nodeSize(node);
@@ -183,28 +220,25 @@ export function fitMapView(nodes, width, height) {
   return { zoom, x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
 }
 export function edgePath(parent, node) {
-  const a = nodeSize(parent), b = nodeSize(node);
-  const dx = node.x + b.width / 2 - parent.x - a.width / 2, dy = node.y + b.height / 2 - parent.y - a.height / 2;
-  const gapX = Math.max(node.x - parent.x - a.width, parent.x - node.x - b.width);
-  const gapY = Math.max(node.y - parent.y - a.height, parent.y - node.y - b.height);
-  const vertical = gapY > 0 && (gapX <= 0 || gapY > gapX * 4), forward = vertical ? dy >= 0 : dx >= 0;
-  const x1 = parent.x + (vertical ? a.width / 2 : forward ? a.width : 0), y1 = parent.y + (vertical ? forward ? a.height : 0 : a.height / 2);
-  const x2 = node.x + (vertical ? b.width / 2 : forward ? 0 : b.width), y2 = node.y + (vertical ? forward ? 0 : b.height : b.height / 2);
-  const style = node.style || node.edgeStyle;
-  if (style === 'straight') return `M ${x1} ${y1} L ${x2} ${y2}`;
-  if (style === 'elbow') { const mid = vertical ? (y1 + y2) / 2 : (x1 + x2) / 2; return vertical ? `M ${x1} ${y1} L ${x1} ${mid} L ${x2} ${mid} L ${x2} ${y2}` : `M ${x1} ${y1} L ${mid} ${y1} L ${mid} ${y2} L ${x2} ${y2}`; }
-  const offset = Math.max(35, Math.abs(vertical ? y2 - y1 : x2 - x1) * .45) * (forward ? 1 : -1);
-  return vertical ? `M ${x1} ${y1} C ${x1} ${y1 + offset}, ${x2} ${y2 - offset}, ${x2} ${y2}` : `M ${x1} ${y1} C ${x1 + offset} ${y1}, ${x2 - offset} ${y2}, ${x2} ${y2}`;
+  return connectorGeometry({ ...parent, ...nodeSize(parent) }, { ...node, ...nodeSize(node) },
+    { ...node, style: node.style || node.edgeStyle }).path;
 }
-export function edgeLabelPosition(from, to) { const a = nodeSize(from), b = nodeSize(to); return { x: (from.x + a.width / 2 + to.x + b.width / 2) / 2, y: (from.y + a.height / 2 + to.y + b.height / 2) / 2 - 10 }; }
 
 export function mapExportBounds(map) {
-  const bounds = mapBounds(map.nodes, 70), lookup = new Map(map.nodes.map(node => [node.id, node]));
+  const bounds = mapBounds(map.nodes, 70);
+  const boxes = map.nodes.map(node => ({ ...node, ...nodeSize(node) }));
+  const lookup = new Map(boxes.map(node => [node.id, node]));
   let left = bounds.x, top = bounds.y, right = left + bounds.width, bottom = top + bounds.height;
   for (const edge of map.edges || []) {
     const from = lookup.get(edge.from), to = lookup.get(edge.to);
-    if (!edge.text || !from || !to) continue;
-    const label = edgeLabelPosition(from, to), halfHeight = (wrapMapText(edge.text, 200, 13).length * 17 + 10) / 2;
+    if (!from || !to) continue;
+    const { points, label } = connectorGeometry(from, to, edge, boxes);
+    for (const point of points) {
+      left = Math.min(left, point.x - 30); right = Math.max(right, point.x + 30);
+      top = Math.min(top, point.y - 30); bottom = Math.max(bottom, point.y + 30);
+    }
+    if (!edge.text) continue;
+    const halfHeight = (wrapMapText(edge.text, 200, 13).length * 17 + 10) / 2;
     left = Math.min(left, label.x - 120); right = Math.max(right, label.x + 120);
     top = Math.min(top, label.y - halfHeight - 12); bottom = Math.max(bottom, label.y + halfHeight + 12);
   }
@@ -226,6 +260,7 @@ export function parseMindMapFile(text) {
   }
   for (const edge of value.edges) {
     if (!edge || typeof edge.id !== 'string' || !edge.id || edgeIds.has(edge.id) || !ids.has(edge.from) || !ids.has(edge.to) || edge.from === edge.to || edge.text !== undefined && (typeof edge.text !== 'string' || edge.text.length > 300)) throw new Error('连接线编号、节点或文字无效');
+    if (!validRouting(edge)) throw new Error('连接线的端点或转弯位置无效');
     edgeIds.add(edge.id);
     if (edge.style !== undefined && !['curve', 'straight', 'elbow'].includes(edge.style) || edge.width !== undefined && (!Number.isFinite(edge.width) || edge.width < 1 || edge.width > 8) || edge.color !== undefined && !/^#[0-9a-f]{6}$/i.test(edge.color)) throw new Error('连接线样式无效');
     for (const key of ['arrow', 'dashed']) if (edge[key] !== undefined && typeof edge[key] !== 'boolean') throw new Error('连接线箭头或虚线标记无效');

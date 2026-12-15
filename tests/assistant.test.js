@@ -247,10 +247,12 @@ test('assistant preserves expanded maps, node styles, arrows and supports automa
 test('assistant incrementally edits large maps without dropping untouched content, validates boundaries and refuses stale writes', async () => {
   const f = fixture();
   const nodes = Array.from({ length: 150 }, (_, i) => ({ id: `n${i}`, text: `节点${i}`, x: i * 180, y: 0, shape: 'rectangle', fill: '#abcdef' }));
-  const block = { id: 'map', type: 'mindmap', width: 30000, height: 900, nodes, edges: [{ id: 'e', from: 'n0', to: 'n1', text: '原连线', arrow: true }] };
+  const block = { id: 'map', type: 'mindmap', width: 30000, height: 900, nodes, edges: [{ id: 'e', from: 'n0', to: 'n1', text: '原连线', arrow: true, fromSide: 'top', bend: { x: 5, y: -90 } }] };
   f.state.notes[0].blocks.push(block);
   await f.execute('edit_mindmap', { noteId: 'note1', blockId: 'map', nodes: [{ id: 'n1', text: '局部修改', fontSize: 20 }], edges: [{ id: 'e', text: '新连线', dashed: true }] });
   let current = f.state.notes[0].blocks[1];
+  assert.equal(current.edges[0].fromSide, 'top');
+  assert.deepEqual(current.edges[0].bend, { x: 5, y: -90 });
   assert.equal(current.nodes.length, 150); assert.equal(current.nodes[1].fill, '#abcdef'); assert.equal(current.nodes[1].x, 180); assert.equal(current.nodes[1].y, 0); assert.equal(current.nodes[1].fontSize, 20);
   assert.equal(current.edges[0].arrow, true); assert.equal(current.edges[0].dashed, true); assert.deepEqual(f.state.notes[0].blocks[0], { id: 'b1', type: 'text', text: '原始内容' });
   await f.execute('edit_mindmap', { noteId: 'note1', blockId: 'map', nodes: [{ id: 'new', text: '新增', x: 900, y: 600, shape: 'circle' }], edges: [{ id: 'new-edge', from: 'n0', to: 'new' }], removeNodes: ['n1'] });

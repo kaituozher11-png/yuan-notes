@@ -1,3 +1,4 @@
+import { validRouting } from './mapConnectors.js';
 import { assistantTools } from './assistantProtocol.js';
 import { aiNotePresets, validateGenerationMode, validateAiGuidance, validateAiOutline } from './aiNoteOutline.js';
 import { blockToRich, formatRichQuote, freeNoteBlocks, partsToRich } from './richDocument.js';
@@ -67,7 +68,10 @@ function mapOf(part, limit = 100, generated = false) {
     const id = edge.id || uid(); str(id, 80, '连线编号'); check(!edgeIds.has(id), '连线编号重复'); edgeIds.add(id);
     check(['curve', 'straight', 'elbow'].includes(edge.style || 'curve'));
     for (const name of ['arrow', 'dashed']) if (edge[name] !== undefined) check(typeof edge[name] === 'boolean');
-    return { id, from: edge.from, to: edge.to, text: str(edge.text || '', 300, '连线文字', true), style: edge.style || 'curve', color: color(edge.color || '#618e90'), width: number(edge.width || 2, 1, 8), ...(edge.arrow !== undefined ? { arrow: edge.arrow } : {}), ...(edge.dashed !== undefined ? { dashed: edge.dashed } : {}) };
+    check(validRouting(edge), '连接线的端点或转弯位置无效');
+    const routing = {};
+    for (const field of ['fromSide', 'toSide', 'bend']) if (edge[field] !== undefined) routing[field] = edge[field];
+    return { ...routing, id, from: edge.from, to: edge.to, text: str(edge.text || '', 300, '连线文字', true), style: edge.style || 'curve', color: color(edge.color || '#618e90'), width: number(edge.width || 2, 1, 8), ...(edge.arrow !== undefined ? { arrow: edge.arrow } : {}), ...(edge.dashed !== undefined ? { dashed: edge.dashed } : {}) };
   });
   if (part.width !== undefined) number(part.width, 1200, MAX_MAP_SIZE);
   if (part.height !== undefined) number(part.height, 700, MAX_MAP_SIZE);
@@ -390,7 +394,7 @@ export async function prepareAssistantTool(tool, env) {
         return (value || []).map(item => { fields(item, allowed); str(item.id, 80, '编号'); check(!ids.has(item.id), '修改编号重复'); ids.add(item.id); return item; });
       };
       const nodes = patches(args.nodes, ['id', 'text', 'x', 'y', 'shape', 'width', 'height', 'fontSize', 'fill', 'textColor', 'color', 'bold', 'collapsed']);
-      const edges = patches(args.edges, ['id', 'from', 'to', 'text', 'style', 'color', 'width', 'arrow', 'dashed']);
+      const edges = patches(args.edges, ['id', 'from', 'to', 'text', 'style', 'color', 'width', 'arrow', 'dashed', 'fromSide', 'toSide', 'bend']);
       const removals = (value, items) => {
         check(value === undefined || Array.isArray(value) && value.length <= 100, '每次最多删除100项');
         const ids = new Set(value || []); check(ids.size === (value || []).length, '删除编号重复');

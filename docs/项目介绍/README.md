@@ -4,7 +4,7 @@
 
 源笔记是一款面向学生和研究者的学习笔记应用，支持 Windows、Android 和自行部署的网页版。**用自然语言交代学习任务，Agent 会把任务拆成多步，调用笔记软件里的工具完成。** 阅读资料、手写和批注可以离线使用，复杂的 Agent 任务需要联网并接入自己的模型 API。
 
-[下载 Windows 版](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-13/YuanNotes-Windows-Setup-0.3.14.exe) · [下载 Android APK](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-13/YuanNotes-Android-offline-0.4.13.apk) · [安装与使用](../使用指南.md) · [自行运行网页版](../../README.md#从源码运行网页版)
+[下载 Windows 版](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-15-map-connectors/YuanNotes-Windows-Setup-0.3.15.exe) · [下载 Android APK](https://github.com/kaituozher11-png/yuan-notes/releases/download/preview-2026-12-15-map-connectors/YuanNotes-Android-offline-0.4.13.apk) · [安装与使用](../使用指南.md) · [自行运行网页版](../../README.md#从源码运行网页版)
 
 ![右侧助手记录阅读和新建笔记的操作，左侧显示保存的公式与导图](../images/智能助手-电脑.png)
 
@@ -52,3 +52,5 @@
 使用在线模型时，任务所需的原文和指令会发送给你选择的服务商，调用可能产生费用。扫描件可搭配支持页面图片的模型，生成内容仍需对照原文检查。[安装与模型配置](../使用指南.md) · [常见问题](../常见问题与注意事项.md)
 
 [源笔记项目首页](../../README.md) · [版本和更新记录](https://github.com/kaituozher11-png/yuan-notes/releases)
+
+

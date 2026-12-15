@@ -1,7 +1,63 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { moveMapNodes } from '../src/mindMapModel.js';
+import { connectorGeometry } from '../src/mapConnectors.js';
 import { connectNodes, edgePath, newNode, nodeSize, normalizeMap, placeNode, MAP_WIDTH, MAP_HEIGHT, NODE_WIDTH, NODE_HEIGHT } from '../src/mindMapModel.js';
 import { autoLayout, fitMapView, hasMapOverlaps, mapBounds, mapExportBounds, MAX_MAP_SIZE, nodeTextLines, parseMindMapFile, visibleMap } from '../src/mindMapModel.js';
+
+test('left and top expansion preserves screen positions, group spacing and collapsed nodes', () => {
+  const map = normalizeMap({ nodes: [
+    { id: 'a', x: 12, y: 0, text: '' }, { id: 'b', x: 310, y: 210, text: 'B' },
+    { id: 'c', x: 630, y: 360, text: 'C', collapsed: true },
+  ], edges: [{ id: 'ab', from: 'a', to: 'b' }] });
+  const { map: next, shift } = moveMapNodes(map, ['a', 'b'], -210.5, -101);
+  assert.ok(next.width > map.width && next.height > map.height);
+  next.nodes.forEach((node, i) => {
+    assert.equal(node.x - shift.x, map.nodes[i].x - (i === 2 ? 0 : 210.5));
+    assert.equal(node.y - shift.y, map.nodes[i].y - (i === 2 ? 0 : 101));
+  });
+  assert.equal(map.nodes[0].x, 12);
+  assert.deepEqual(parseMindMapFile(JSON.stringify(next)), next);
+  const large = moveMapNodes(next, ['a'], -50000, -50000).map;
+  assert.deepEqual(normalizeMap(large), large);
+  assert.equal(large.nodes[0].x, 0);
+  assert.equal(large.nodes[2].x + NODE_WIDTH, MAX_MAP_SIZE - 40);
+});
+
+test('ports support parallel connections, reconnecting and route persistence', () => {
+  const ports = { fromSide: 'top', toSide: 'bottom' };
+  const first = connectNodes([], 'a', 'b', 'edge', ports);
+  const parallel = connectNodes(first, 'a', 'b', 'other', { ...ports, fromSide: 'right' });
+  assert.equal(parallel.length, 2);
+  assert.equal(connectNodes(parallel, 'b', 'a', 'dup', { fromSide: 'bottom', toSide: 'top' }), parallel);
+  assert.equal(connectNodes(parallel, 'b', 'b', 'edge'), parallel);
+  const edges = connectNodes(parallel, 'a', 'c', 'edge', { toSide: 'left', bend: { x: -15, y: -300 } });
+  assert.equal(edges[0].fromSide, 'top');
+  assert.equal(edges[0].to, 'c');
+  const nodes = ['a', 'b', 'c'].map((id, i) => ({ id, x: 300 * i, y: 50, text: id }));
+  const map = parseMindMapFile(JSON.stringify({ nodes, edges }));
+  assert.deepEqual(map.edges, edges);
+  assert.ok(mapExportBounds(map).y < -200);
+  for (const bad of [{ fromSide: 'invalid' }, { bend: { x: null, y: 0 } }, { bend: { x: 32001, y: 0 } }]) {
+    assert.throws(() => parseMindMapFile(JSON.stringify({ nodes, edges: [{ ...edges[0], ...bad }] })), /端点/);
+  }
+});
+
+test('elbows detour around a node and follow fixed attachment sides when nodes move', () => {
+  const a = { x: 20, y: 0, width: 160, height: 54 };
+  const b = { ...a, x: 560 }, obstacle = { ...a, x: 270 };
+  const edge = { style: 'elbow', fromSide: 'right', toSide: 'left' };
+  const result = connectorGeometry(a, b, edge, [a, b, obstacle]);
+  assert.ok(result.points.some(p => p.y < 0 || p.y > 54));
+  for (let i = 1; i < result.points.length; i++) {
+    const p = result.points[i - 1], q = result.points[i];
+    assert.ok(p.x === q.x || p.y === q.y);
+    if (p.y === q.y && p.y > 0 && p.y < 54) assert.ok(Math.max(p.x, q.x) <= 270 || Math.min(p.x, q.x) >= 430);
+  }
+  const moved = connectorGeometry(a, { ...b, x: 20, y: 360 }, edge);
+  assert.deepEqual(moved.start, { x: 180, y: 27 });
+  assert.deepEqual(moved.end, { x: 20, y: 387 });
+});
 
 test('places new shapes independently without overlapping other nodes', () => {
   const nodes = [{ id: 'root', text: '中心', x: 70, y: 110, shape: 'rectangle' }];

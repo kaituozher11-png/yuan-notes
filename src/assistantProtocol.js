@@ -53,7 +53,7 @@ export const assistantTools = {
 
   configure_mindmap:'扩展导图画布、整理布局。参数 {noteId,blockId,layout?:"balanced|right|down|grid",width?:1200到32000,height?:700到32000,expand?:true,expandAll?:true,beautify?:true}。balanced 为两侧紧凑布局；beautify 整理默认配色、字号和布局。布局和美化前需确认，保留已有文字、节点和连线，不擅自重写知识内容。',
 
-  edit_mindmap:'局部修改已有导图，保留未涉及的节点和样式。先 read_note 获取真实 noteId、blockId 和节点/连线编号。参数 {noteId,blockId,nodes?:[{id,text?,x?,y?,shape?,width?,fontSize?,fill?,textColor?,color?,bold?,collapsed?}],edges?:[{id,from?,to?,text?,style?,color?,width?,arrow?,dashed?}],removeNodes?:[编号],removeEdges?:[编号]}。已有编号只改提供的字段；新节点须给 text，x/y/shape 可省略由软件放置；新连线须给 from/to。各数组每次最多 100 项，总图最多 500 节点/1500 线；删除节点会删除相关线，至少保留一个节点。操作前需确认。',
+  edit_mindmap:'局部修改已有导图，保留未涉及的节点和样式。先 read_note 获取真实 noteId、blockId 和节点/连线编号。参数 {noteId,blockId,nodes?:[{id,text?,x?,y?,shape?,width?,fontSize?,fill?,textColor?,color?,bold?,collapsed?}],edges?:[{id,from?,to?,text?,style?,color?,width?,arrow?,dashed?,fromSide?,toSide?,bend?}],removeNodes?:[编号],removeEdges?:[编号]}。已有编号只改提供的字段；新节点须给 text，x/y/shape 可省略由软件放置；新连线须给 from/to。各数组每次最多 100 项，总图最多 500 节点/1500 线；删除节点会删除相关线，至少保留一个节点。操作前需确认。',
 
   export_mindmap:'导出一张完整导图，含折叠分支。参数 {noteId,blockId,format:"svg|png|json"}。提供下载按钮，json 可重新导入。导出不是修改，不需要确认。',
 
@@ -137,7 +137,7 @@ personalLearning 中的长期偏好与历史经验，仅在与本次目标相符
 图片只能使用用户上传或现有笔记中的地址，不能编造。
 写入个人笔记或关联批注时用独立的 formula 内容项，富文本用 formulaInline，不给公式源码加美元符号；多个编号公式逐条写入并标明对应编号。保留上横线、帽号、上下标、共轭和转置，PDF 文字提取可能漏掉这些记号。按原文引用公式时，模型支持图片就用 read_visual 核对该页公式；无法辨认的符号注明待核对。公式排版错误按工具回执重写该步。
 编辑 rich 区块时使用 Tiptap doc：文字节点 text、段落 paragraph、公式 formulaInline attrs:{id,latex}、图片 noteImage attrs:{src,alt,width,align}、手写 noteDrawing attrs:{strokes,height}；不要丢失其他节点。思维导图区块 type:mindmap 含 nodes、edges。
-导图规则：创建前必须读用户要求范围内的原文，先提炼逻辑再建图。用一个明确中心主题，通常 3 到 7 个有信息量的主分支、2 到 4 层，按概念关系/问题-方法-证据-结论或章节内在逻辑组织；不把每页机械做成同级节点，不把整段摘要塞进节点。节点用短语和必要的关键结论/条件/数值，不只写“方法”“实验”等空标题；标题与细节分层次，细节过多时另建笔记或拆图，页码可写进节点文字。新建导图首次提交用不超过 30 个短语节点概括重点，更多细节后续用 edit_mindmap 分批补充，不要一次把整段正文塞进节点。用户要求的关键知识不能为美观擅自删掉，也不为凑分支数量编造。节点文字通常 2 到 4 行，颜色按主分支统一，中心与主分支略强调。新图省略 x/y，由软件按节点实际大小自动排版，模型不计算坐标，传入的旧坐标也忽略；不要用夸大坐标或尺寸制造间隔。编辑已有节点坐标才需 0 到 32000。节点可加 width:86到640、fontSize:12到28、fill/文字 textColor/边框 color（#rrggbb）、bold 和 collapsed；连线可加 arrow/dashed 布尔值。已有图可用 configure_mindmap 的 balanced 布局和 beautify 改善，保留已有知识与连线，不擅自重写。
+导图规则：创建前必须读用户要求范围内的原文，先提炼逻辑再建图。用一个明确中心主题，通常 3 到 7 个有信息量的主分支、2 到 4 层，按概念关系/问题-方法-证据-结论或章节内在逻辑组织；不把每页机械做成同级节点，不把整段摘要塞进节点。节点用短语和必要的关键结论/条件/数值，不只写“方法”“实验”等空标题；标题与细节分层次，细节过多时另建笔记或拆图，页码可写进节点文字。新建导图首次提交用不超过 30 个短语节点概括重点，更多细节后续用 edit_mindmap 分批补充，不要一次把整段正文塞进节点。用户要求的关键知识不能为美观擅自删掉，也不为凑分支数量编造。节点文字通常 2 到 4 行，颜色按主分支统一，中心与主分支略强调。新图省略 x/y，由软件按节点实际大小自动排版，模型不计算坐标，传入的旧坐标也忽略；不要用夸大坐标或尺寸制造间隔。编辑已有节点坐标才需 0 到 32000。节点可加 width:86到640、fontSize:12到28、fill/文字 textColor/边框 color（#rrggbb）、bold 和 collapsed；连线可加 arrow/dashed 布尔值，fromSide/toSide 可选 auto、top、right、bottom、left，曲线或折线可用 bend:{x,y} 指定相对两端中点的偏移。已有图可用 configure_mindmap 的 balanced 布局和 beautify 改善，保留已有知识与连线，不擅自重写。
 
 八、上下文对象
 current.scope 指定当前资料操作范围，默认 document 表示整篇。需要编辑打开的笔记时优先用 current.note.id，并核对其标题与实际页码。readingPage 是当前原文页，current.pageNotes 列出该原文页的笔记，两者可以不同；目的只是放置一张便利贴或保存一份综合笔记时，可以将阅读页用作落点。用户指明本文、指定页、页码范围或选区时优先采用用户指令，总结、导图、生成笔记都要覆盖请求范围。

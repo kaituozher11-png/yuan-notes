@@ -34,3 +34,17 @@
 @media(max-width:600px){.mindmap-editor-v2.mindmap-fullscreen{inset:0;padding:7px}.mindmap-editor-v2 .mindmap-tools button{font-size:11px;min-height:32px;padding:5px}.mindmap-editor-v2 .mindmap-tools{gap:4px}.mindmap-editor-v2 .mindmap-properties{gap:5px;padding:6px;max-height:160px}.mindmap-editor-v2 .map-text-field{flex-basis:100%}.mindmap-editor-v2 .mindmap-viewport,.note-block:has(.mindmap-editor-v2) .mindmap-viewport{height:480px}.mindmap-editor-v2 .map-hint{font-size:9px}.mindmap-editor-v2 .mindmap-view-tools{max-height:110px;overflow:auto}.mindmap-editor-v2 .mindmap-file-tools{max-height:85px;overflow:auto}.mindmap-editor-v2 .map-summary{font-size:10px}}
 @media(max-height:600px){.mindmap-editor-v2.mindmap-fullscreen>.mindmap-properties{max-height:75px}.mindmap-editor-v2.mindmap-fullscreen>.mindmap-tools{max-height:65px;overflow:auto;flex-shrink:0}.mindmap-editor-v2.mindmap-fullscreen>.map-hint{display:none}}
 .mindmap-editor-v2.mindmap-focus .mindmap-shapes,.mindmap-editor-v2.mindmap-focus .mindmap-properties,.mindmap-editor-v2.mindmap-focus .mindmap-file-tools,.mindmap-editor-v2.mindmap-focus .map-summary,.mindmap-editor-v2.mindmap-focus .map-feedback,.mindmap-editor-v2.mindmap-focus .map-hint{display:none}.mindmap-editor-v2.mindmap-focus .mindmap-viewport{min-height:240px}
+
+.mindmap-editor-v2 .mindmap-stage {
+  overflow-anchor: none;
+  background-image: radial-gradient(#d6e5e1 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+.mindmap-editor-v2 .mindmap-viewport svg {
+  overflow: visible;
+  background: transparent;
+}
+.mindmap-editor-v2 .map-handle { cursor: crosshair; touch-action: none; }
+.mindmap-editor-v2 .map-bend { cursor: move; }
+.mindmap-editor-v2 .map-handle:hover circle:last-child { fill: #93e5d4; }
+.mindmap-editor-v2 .mindmap-edge { cursor: pointer; }
